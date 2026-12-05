@@ -31,10 +31,14 @@ def load_fixtures() -> dict:
 
 # ── Date helpers ──────────────────────────────────────────────────────────────
 
-def days_from_today(iso: str) -> int:
-    today = date.today()
-    target = date.fromisoformat(iso)
-    return (target - today).days
+# Uruguay: UTC-3 todo el año (sin horario de verano). Los runners de GitHub
+# corren en UTC y los envíos a veces salen horas tarde, así que "hoy" y "ahora"
+# se calculan en hora de Uruguay.
+UY_TZ = timezone(timedelta(hours=-3))
+
+
+def now_uy() -> datetime:
+    return datetime.now(UY_TZ)
 
 
 def format_date_es(iso: str) -> str:
@@ -51,6 +55,16 @@ def to_proper(s: str) -> str:
     return " ".join(w.capitalize() for w in s.split())
 
 
+def category_label(cat: dict, m: dict) -> str:
+    """'Reserva' o, si es un partido de copa, 'Reserva · Copa de Campeones · Semifinal'.
+
+    Sin esto un partido de la Copa de Campeones llegaba en el mail como uno más
+    de la liga, sin decir que era de la copa ni de qué ronda.
+    """
+    stage = m.get("stage") or ""
+    return f"{cat['name']} · {stage}" if "Copa" in stage else cat["name"]
+
+
 # ── Match builders ────────────────────────────────────────────────────────────
 
 def get_upcoming_matches(fixtures: dict) -> list[dict]:
@@ -61,7 +75,8 @@ def get_upcoming_matches(fixtures: dict) -> list[dict]:
     Antes la ventana era solo sábado/domingo/lunes y se perdían categorías que
     juegan entre semana (Más 48 los martes, Sub-14 algunos miércoles).
     """
-    today = date.today()
+    now = now_uy()
+    today = now.date()
     # Find coming Saturday (from Friday, that's tomorrow)
     days_to_sat = (5 - today.weekday()) % 7
     if days_to_sat == 0:
@@ -71,16 +86,23 @@ def get_upcoming_matches(fixtures: dict) -> list[dict]:
         (next_sat + timedelta(days=offset)).isoformat()
         for offset in range(7)  # sábado a viernes
     }
+    # También los de HOY que todavía no empezaron. Las rondas de la Copa de
+    # Campeones se programan con pocos días de aviso: la semi de Reserva del
+    # viernes 04/12 a las 21:00 se fijó después del mail anterior y el de ese
+    # viernes arrancaba recién el sábado, así que no salió en ninguno.
+    today_iso = today.isoformat()
+    now_hhmm = now.strftime("%H:%M")
 
     matches = []
     for cat in fixtures.get("categories", []):
         for m in cat.get("matches", []):
             if m.get("played") or m.get("tentative"):
                 continue
-            if m["date"] not in upcoming_dates:
+            later_today = m["date"] == today_iso and (m.get("time") or "23:59") > now_hhmm
+            if m["date"] not in upcoming_dates and not later_today:
                 continue
             matches.append({
-                "category": cat["name"],
+                "category": category_label(cat, m),
                 "opponent": to_proper(m["opponent"]),
                 "home": m["home"],
                 "date": m["date"],
@@ -92,7 +114,16 @@ def get_upcoming_matches(fixtures: dict) -> list[dict]:
 
 
 def get_recent_results(fixtures: dict) -> list[dict]:
-    """Return played matches from the last 7 days (martes to martes)."""
+    """Return played matches from the previous Tuesday's window through today.
+
+    La ventana se ancla al martes (el día del envío), no a "hoy": GitHub a veces
+    larga el envío con un día de atraso (el del martes 01/12 salió el miércoles
+    02/12) y con "últimos 7 días desde hoy" se perdía el martes anterior — así
+    quedaron afuera los octavos de la Copa de Campeones de Reserva (24/11).
+    """
+    today = now_uy().date()
+    last_tuesday = today - timedelta(days=(today.weekday() - 1) % 7)
+    window_start = last_tuesday - timedelta(days=7)
     results = []
     for cat in fixtures.get("categories", []):
         for m in cat.get("matches", []):
@@ -100,8 +131,11 @@ def get_recent_results(fixtures: dict) -> list[dict]:
                 continue
             if m.get("score_home") is None or m.get("score_away") is None:
                 continue
-            d = -days_from_today(m["date"])  # positive = past
-            if d < 0 or d > 7:
+            try:
+                played_on = date.fromisoformat(m["date"])
+            except (TypeError, ValueError):
+                continue
+            if not (window_start <= played_on <= today):
                 continue
             clt_goals = m["score_home"] if m["home"] else m["score_away"]
             opp_goals = m["score_away"] if m["home"] else m["score_home"]
@@ -115,7 +149,7 @@ def get_recent_results(fixtures: dict) -> list[dict]:
                 result = "Derrota"
                 emoji = "❌"
             results.append({
-                "category": cat["name"],
+                "category": category_label(cat, m),
                 "opponent": to_proper(m["opponent"]),
                 "score_clt": clt_goals,
                 "score_opp": opp_goals,

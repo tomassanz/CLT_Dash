@@ -407,6 +407,9 @@ def _series_a_stats(conn, season: int, exclude_ids: set[str]) -> dict[str, list[
         cid = classify_category(r["tournament"], r["series"])
         if not cid:
             continue
+        # La Copa de Campeones no tiene tabla en league_context: no es candidata
+        if is_cup_stage(stage_from_series(r["series"])):
+            continue
         s = by_cat.setdefault(cid, {}).setdefault(r["series"], {
             "series": r["series"], "played": 0, "opponents": set(),
             "last": "", "stage": stage_from_series(r["series"]),
@@ -624,8 +627,55 @@ _STAGE_PRIMARY = [
 ]
 _STAGE_RUEDA2 = re.compile(r"RUEDA\s*2|\bR\.?\s*2\b|2DA\.?\s*RUEDA|SEGUNDA\s*RUEDA")
 
+# ── Copa de Campeones ─────────────────────────────────────────────────────────
+# Copa de fin de temporada, por eliminación directa, con una serie por ronda.
+# En el Sistema A se llama "COPA DE CAMP. RESERVA 8vs", "... 4to",
+# "COPA DE CAMP. PRESENIOR8v". En el Sistema B es torneo=1 con la categoría de
+# cada división y códigos como THR8 (octavos), THR4 / 32TH4 (cuartos),
+# RTHS / THPSS (semis), RFCC / FPSCC (final).
+CUP_NAME   = "Copa de Campeones"
+CUP_TORNEO = "1"
+_CUP_SERIES = re.compile(r"COPA\s*(DE\s*)?CAMP")
+_CUP_ROUNDS_BY_NAME = [
+    (re.compile(r"SEMI|\bSF\b"),            "Semifinal"),
+    (re.compile(r"FINAL"),                   "Final"),
+    (re.compile(r"4\s*TO|CUART"),            "Cuartos"),
+    (re.compile(r"8\s*V|OCTAV"),             "Octavos"),
+]
+# Número corto para el cuadradito de la tarjeta (en vez de "Fecha 1" en cada ronda)
+CUP_ROUND_SHORT = {"Octavos": "8vos", "Cuartos": "4tos", "Semifinal": "SF", "Final": "F"}
+
+def _cup_stage(round_name: str | None) -> str:
+    return f"{CUP_NAME} · {round_name}" if round_name else CUP_NAME
+
+def cup_stage_from_code(code: str | None) -> str:
+    """Fase a partir del código de serie del Sistema B (THR8, RTHS, RFCC...)."""
+    c = (code or "").upper()
+    if "FCC" in c or c.startswith("F"):
+        rnd = "Final"
+    elif c.endswith("SF") or c.endswith("S"):
+        rnd = "Semifinal"
+    elif c.endswith("4"):
+        rnd = "Cuartos"
+    elif c.endswith("8"):
+        rnd = "Octavos"
+    else:
+        rnd = None
+    return _cup_stage(rnd)
+
+def is_cup_stage(stage: str | None) -> bool:
+    return bool(stage) and stage.startswith(CUP_NAME)
+
+def cup_round_short(stage: str | None) -> str | None:
+    if not is_cup_stage(stage) or "·" not in stage:
+        return None
+    return CUP_ROUND_SHORT.get(stage.split("·", 1)[1].strip())
+
 def stage_from_series(series: str | None) -> str | None:
     text = _norm_text(series)
+    if _CUP_SERIES.search(text):
+        rnd = next((name for pat, name in _CUP_ROUNDS_BY_NAME if pat.search(text)), None)
+        return _cup_stage(rnd)
     primary = next((name for pat, name in _STAGE_PRIMARY if pat.search(text)), None)
     rueda2 = bool(_STAGE_RUEDA2.search(text))
     if primary and rueda2:
@@ -724,12 +774,42 @@ def _clt_series_from_db(conn, season: int) -> dict[str, list[str]]:
                 by_torneo[torneo].append(serie)
     return by_torneo
 
-def _series_for_category(cat: dict, clt_series: dict[str, list[str]]) -> list[str]:
-    """Códigos de serie a consultar: el conocido primero, después los de la base."""
-    series = [cat["serie"]]
+def _clt_cup_series_from_db(conn, season: int) -> list[tuple[str, str, str]]:
+    """Series de la Copa de Campeones donde juega CLT: [(torneo, categoria, serie)]."""
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    ).fetchall()}
+    if "league_clt_cup_series" not in tables:
+        return []
+    return [(r["torneo"], r["categoria"], r["serie"]) for r in conn.execute(
+        "SELECT torneo, categoria, serie FROM league_clt_cup_series WHERE season=? "
+        "ORDER BY categoria, serie", (season,)
+    ).fetchall()]
+
+def _series_for_category(cat: dict, clt_series: dict[str, list[str]],
+                         cup_series: list[tuple[str, str, str]] | None = None
+                         ) -> list[tuple[str, str, str]]:
+    """
+    Series a consultar, como (torneo, categoria, serie): la conocida primero,
+    después las de fases posteriores y por último las de la Copa de Campeones
+    de esa división (la copa usa la categoría de la división; en Reserva a veces
+    figura como "2B", que es el torneo).
+    """
+    series = [(cat["torneo"], cat["categoria"], cat["serie"])]
     for serie in clt_series.get(cat["torneo"], []):
-        if serie not in series:
-            series.append(serie)
+        combo = (cat["torneo"], cat["categoria"], serie)
+        if combo not in series:
+            series.append(combo)
+    # Categorías de copa de esta división: la suya, y el torneo como alias solo si
+    # no es la categoría de otra ("2B" → Reserva sí; "2", torneo de Mayores, no:
+    # es la categoría de Reserva).
+    all_categorias = {c["categoria"] for c in FIXTURE_CATEGORIES}
+    cup_categorias = {cat["categoria"]}
+    if cat["torneo"] not in all_categorias:
+        cup_categorias.add(cat["torneo"])
+    for torneo, categoria, serie in cup_series or []:
+        if categoria in cup_categorias and (torneo, categoria, serie) not in series:
+            series.append((torneo, categoria, serie))
     return series
 
 def _split_datetime(raw: str | None) -> tuple[str, str | None]:
@@ -822,12 +902,16 @@ def _db_category_matches(conn, season: int, cat_id: str, exclude_ids: set[str]) 
         stage = stage_from_series(r["series"])
         if stage:
             m["stage"] = stage
+            short = cup_round_short(stage)
+            if short:
+                m["round"] = short
         out.append(m)
     return out
 
 def _fetch_category_fixtures(cat: dict, season: int, conn=None,
                              exclude_ids: set[str] | None = None,
-                             clt_series: dict[str, list[str]] | None = None) -> dict:
+                             clt_series: dict[str, list[str]] | None = None,
+                             cup_series: list[tuple[str, str, str]] | None = None) -> dict:
     """
     Arma el calendario de CLT de una categoría combinando:
       1. La base SQLite (Sistema A): todos los partidos jugados, de todas las fases.
@@ -850,22 +934,25 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
 
     # Fase actual según la base: la del último partido (jugado o programado) con
     # nombre de fase. Se usa para rotular los próximos que solo trae el Sistema B.
-    current_stage = next((m.get("stage") for m in reversed(db_matches) if m.get("stage")), None)
+    # La Copa de Campeones no cuenta: es un torneo aparte, no la fase de la liga.
+    current_stage = next((m.get("stage") for m in reversed(db_matches)
+                          if m.get("stage") and not is_cup_stage(m.get("stage"))), None)
 
     # Nombre para los próximos que solo trae el Sistema B (serie nueva sin cargar
     # todavía en la base): "Fase Título" / "Permanencia y Descenso" según dónde
     # terminó CLT la fase regular, o "2ª Fase" si no se puede saber.
     phase2_name = (_split_stage(conn, season, cat["id"]) if conn is not None else None) or "2ª Fase"
 
-    series_codes = _series_for_category(cat, clt_series)
+    series_combos = _series_for_category(cat, clt_series, cup_series)
     extra_found = []
-    for serie in series_codes:
+    for torneo, categoria, serie in series_combos:
+        is_cup = torneo == CUP_TORNEO and torneo != cat["torneo"]
         params = {
             "action":    "cargarPartidos",
             "temporada": str(season),
             "deporte":   SPORT_API,
-            "torneo":    cat["torneo"],
-            "categoria": cat["categoria"],
+            "torneo":    torneo,
+            "categoria": categoria,
             "serie":     serie,
         }
         results  = _api_get(f"{LIGA_BASE}/resultados/api.php", params)
@@ -881,6 +968,11 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
             extra_found.append(serie)
 
         for m in api_matches:
+            if is_cup:
+                m["stage"] = cup_stage_from_code(serie)
+                short = cup_round_short(m["stage"])
+                if short:
+                    m["round"] = short
             if not m["played"]:
                 # Próximos: descartar los que ya pasaron (quedaron sin resultado)
                 try:
@@ -888,7 +980,7 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
                         continue
                 except ValueError:
                     pass
-                if is_extra:
+                if is_extra and not is_cup:
                     m["stage"] = current_stage or phase2_name
             key = (m["date"], _opponent_key(m["opponent"]))
             existing = merged.get(key)
@@ -972,7 +1064,7 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
         "division": cat["division"],
         "copa":     cat["copa"],
         "round":    round_label,
-        "series":   series_codes[:1] + extra_found,
+        "series":   [series_combos[0][2]] + extra_found,
         "matches":  matches,
     }
 
@@ -980,12 +1072,15 @@ def gen_fixtures_live(season: int, conn=None, exclude_ids: set[str] | None = Non
     """Genera fixtures_live.json con el calendario de CLT (base SQLite + APIs del Sistema B)."""
     print(f"  Bajando fixtures live (temporada {season})...")
     clt_series = _clt_series_from_db(conn, season) if conn is not None else {}
+    cup_series = _clt_cup_series_from_db(conn, season) if conn is not None else []
     n_series = sum(len(v) for v in clt_series.values())
     print(f"    series de CLT en la base: {n_series} "
           f"({', '.join(f'T{t}/{s}' for t, ss in sorted(clt_series.items()) for s in ss) or 'ninguna'})")
+    print(f"    Copa de Campeones: {len(cup_series)} serie(s) "
+          f"({', '.join(f'T{t}/{s} cat {c}' for t, c, s in cup_series) or 'ninguna'})")
     categories = []
     for cat in FIXTURE_CATEGORIES:
-        cat_data = _fetch_category_fixtures(cat, season, conn, exclude_ids, clt_series)
+        cat_data = _fetch_category_fixtures(cat, season, conn, exclude_ids, clt_series, cup_series)
         total = len(cat_data["matches"])
         played = sum(1 for m in cat_data["matches"] if m.get("played"))
         print(f"    {cat['name']}: {total} partidos ({played} jugados, {total - played} próximos)")

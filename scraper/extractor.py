@@ -29,7 +29,9 @@ BASE_URL_POS    = "https://ligauniversitaria.org.uy/posiciones/api.php"
 BASE_URL_GOL    = "https://ligauniversitaria.org.uy/goleadores/api.php"
 BASE_URL_VALLA  = "https://ligauniversitaria.org.uy/valla_menos_vencida/api.php"
 BASE_URL_PROX   = "https://ligauniversitaria.org.uy/partidos/api.php"
+BASE_URL_RES    = "https://ligauniversitaria.org.uy/resultados/api.php"
 CONFIG_URL      = "https://ligauniversitaria.org.uy/config/config.json"
+CUP_TORNEO      = "1"   # Copa de Campeones en el Sistema B (torneo=1, categoría de cada división)
 SPORT     = "FÚTBOL"
 SPORT_API = "F"   # las APIs nuevas usan "F" en vez de "FÚTBOL"
 TEAM      = "CARRASCO LAWN TENNIS"
@@ -305,6 +307,19 @@ def db_init(conn: sqlite3.Connection):
             season  INTEGER NOT NULL,
             label   TEXT NOT NULL,
             PRIMARY KEY (season, label)
+        );
+
+        -- Series de la Copa de Campeones (eliminación directa) donde juega CLT.
+        -- La copa usa torneo=1 y la categoría de cada división (2 = Reserva,
+        -- 32 = Presenior...), una serie por ronda (THR8 octavos, THR4 cuartos,
+        -- RTHS semis...). Se guarda la categoría porque el label T1/serie no la
+        -- trae, y no se guarda tabla de posiciones: no es una liga.
+        CREATE TABLE IF NOT EXISTS league_clt_cup_series (
+            season     INTEGER NOT NULL,
+            torneo     TEXT NOT NULL,
+            categoria  TEXT NOT NULL,
+            serie      TEXT NOT NULL,
+            PRIMARY KEY (season, torneo, categoria, serie)
         );
     """)
     conn.commit()
@@ -692,6 +707,19 @@ def fetch_league_season_data(conn, season: int):
         log.info("  [S%d] config.json: %d series sondeadas (de %d)",
                  season, probed_config, len(config_combos))
 
+    # 2b) Copa de Campeones (fin de temporada, eliminación directa). Vive en
+    #     torneo=1 con la categoría de cada división, así que el filtro de arriba
+    #     no la ve. Son ~25 series cortas: 1-2 requests cada una (~1 minuto).
+    clt_categorias = {c for _t, c, _s in KNOWN_CATEGORY_COMBOS} | {t for t, _c, _s in KNOWN_CATEGORY_COMBOS}
+    cup_found = 0
+    for torneo_str, categoria_str, serie_code in config_combos:
+        if torneo_str != CUP_TORNEO or categoria_str not in clt_categorias:
+            continue
+        if _try_cup_combo(conn, season, torneo_str, categoria_str, serie_code):
+            cup_found += 1
+    if cup_found:
+        log.info("  [S%d] Copa de Campeones: CLT en %d serie(s)", season, cup_found)
+
     # 3) Brute-force de mayores — SOLO de respaldo: si config.json no respondió, o
     #    si entre los combos conocidos y los de config.json no apareció CLT en
     #    ninguna serie (por ejemplo si la liga renumeró los torneos). Con
@@ -711,6 +739,34 @@ def fetch_league_season_data(conn, season: int):
 
     if not found_any:
         log.debug("  [S%d] No se encontraron tablas de liga con CLT", season)
+
+def _try_cup_combo(conn, season: int, torneo_str: str, categoria_str: str, serie_code: str) -> bool:
+    """
+    Copa de Campeones: True (y la guarda) si CLT jugó o tiene programado un
+    partido en esa serie. Mira primero resultados y, si no está, los próximos.
+    """
+    common = {
+        "temporada": str(season),
+        "deporte":   SPORT_API,
+        "torneo":    torneo_str,
+        "categoria": categoria_str,
+        "serie":     serie_code,
+    }
+    played = safe_list(api_get_url(BASE_URL_RES, {**common, "action": "cargarPartidos"})) or []
+    clt_in = any(
+        TEAM in (r.get("Locatario") or "").upper() or TEAM in (r.get("Visitante") or "").upper()
+        for r in played
+    )
+    if not clt_in and not _clt_in_upcoming(common):
+        return False
+    log.info("  [S%d] Copa de Campeones T%s/%s (categoría %s) — CLT encontrado",
+             season, torneo_str, serie_code, categoria_str)
+    conn.execute(
+        "INSERT OR IGNORE INTO league_clt_cup_series (season, torneo, categoria, serie) VALUES (?,?,?,?)",
+        (season, torneo_str, categoria_str, serie_code),
+    )
+    conn.commit()
+    return True
 
 def _clt_in_upcoming(common: dict) -> bool:
     """True si CLT aparece en los próximos partidos (partidos/api.php) de la serie."""
