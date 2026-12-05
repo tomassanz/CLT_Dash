@@ -600,6 +600,11 @@ CATEGORY_PATTERNS = [
     ("presenior", re.compile(r"PRE\s*-?\s*SENIOR|PRESR|\bPRES\b")),
     ("reserva",   re.compile(r"RESERVA")),
     ("mayores",   re.compile(r"MAYORES")),
+    # Copa de Campeones: a veces la serie lleva solo el número ("COPA DE CAMP.20
+    # SEMIS.", "COPA DE CAMP. 40 SEMIFINA")
+    ("sub20",     re.compile(r"CAMP\.?\s*20\b")),
+    ("presenior", re.compile(r"CAMP\.?\s*32\b")),
+    ("mas40",     re.compile(r"CAMP\.?\s*40\b")),
 ]
 
 def classify_category(tournament: str | None, series: str | None) -> str | None:

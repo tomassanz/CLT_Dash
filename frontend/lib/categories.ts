@@ -34,6 +34,11 @@ const PATTERNS: [CategoryId, RegExp][] = [
   ["presenior", /PRE\s*-?\s*SENIOR|PRESR|\bPRES\b/],
   ["reserva",   /RESERVA/],
   ["mayores",   /MAYORES/],
+  // Copa de Campeones: a veces la serie lleva solo el número ("COPA DE CAMP.20
+  // SEMIS.", "COPA DE CAMP. 40 SEMIFINA")
+  ["sub20",     /CAMP\.?\s*20\b/],
+  ["presenior", /CAMP\.?\s*32\b/],
+  ["mas40",     /CAMP\.?\s*40\b/],
 ]
 
 function norm(s: string | null | undefined): string {
