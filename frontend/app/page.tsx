@@ -4,6 +4,7 @@ import Link from "next/link"
 import Image from "next/image"
 import { loadMatches, loadPlayersStats } from "@/lib/data"
 import HeroLiveStrip from "@/components/HeroLiveStrip"
+import InternalTournamentBanner from "@/components/InternalTournamentBanner"
 
 /* ── Stats from data ────────────────────────────────────────────────────────── */
 interface LandingStats {
@@ -146,6 +147,11 @@ export default function LandingPage() {
             style={{ color: "#D4A843" }}>
             Todo el fútbol del CLT en un solo lugar
           </p>
+
+          {/* Campeonato Interno — acceso destacado temporal (se oculta solo el 14/12/2026) */}
+          <div className={`transition-all duration-500 delay-300 ${visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
+            <InternalTournamentBanner />
+          </div>
 
           {/* Description */}
           <p className={`text-sm sm:text-base mt-5 leading-relaxed max-w-lg mx-auto transition-all duration-500 delay-400 ${visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}
