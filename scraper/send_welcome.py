@@ -21,10 +21,23 @@ from datetime import date
 from pathlib import Path
 
 from newsletter_common import (SEND_DELAY_SECONDS, SEND_OK, SEND_QUOTA,
-                               load_subscribers, send_email, unsubscribe_url)
+                               load_season_info, load_subscribers, send_email,
+                               unsubscribe_url)
 
 STATE_FILE = Path(__file__).parent / "welcomed_emails.json"
 SITE_URL = "https://www.cltfutbol.com.uy"
+
+
+def off_season_note() -> str:
+    """Aviso para quien se anota con la temporada terminada: si no, espera el mail
+    del viernes y no le llega nada durante meses."""
+    status, year = load_season_info()
+    if status != "finalizada" or not year:
+        return ""
+    return f"""
+    <div style="background:#fef3c7;border-radius:10px;padding:14px 16px;margin-bottom:10px;border-left:4px solid #ca8a04;">
+      <div style="font-size:13px;color:#3A1A1A;">⏸️ La temporada {year} ya terminó, así que por ahora no vas a recibir mails. Cuando arranque la {year + 1} te llega el primero, el viernes antes de los primeros partidos.</div>
+    </div>"""
 
 
 def build_welcome_html(nombre: str, email: str) -> str:
@@ -49,7 +62,7 @@ def build_welcome_html(nombre: str, email: str) -> str:
     <div style="background:white;border-radius:10px;padding:14px 16px;margin-bottom:10px;border-left:4px solid #D4A843;">
       <div style="font-size:14px;font-weight:bold;color:#3A1A1A;">⚽ Los martes</div>
       <div style="font-size:13px;color:#666;margin-top:4px;">Todos los resultados de la semana, de Mayores a Sub-14.</div>
-    </div>
+    </div>{off_season_note()}
     <p style="color:#3A1A1A;font-size:14px;margin:20px 0 0;">
       Mientras tanto, podés explorar la historia completa del club — más de 2.000 partidos desde 2003 — en el sitio:
     </p>

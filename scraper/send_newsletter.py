@@ -15,10 +15,8 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from newsletter_common import (SEND_DELAY_SECONDS, SEND_OK, SEND_QUOTA,
+from newsletter_common import (DATA_DIR, SEND_DELAY_SECONDS, SEND_OK, SEND_QUOTA,
                                load_subscribers, send_email, unsubscribe_url)
-
-DATA_DIR = Path(__file__).parent.parent / "frontend" / "public" / "data"
 
 
 # ── Data loading ──────────────────────────────────────────────────────────────
@@ -129,6 +127,11 @@ def get_recent_results(fixtures: dict) -> list[dict]:
         for m in cat.get("matches", []):
             if not m.get("played"):
                 continue
+            # Walkover administrativo con fecha ficticia (Más 40 vs Sa.Fe.Ma figura
+            # el 30/12/2026): no es un resultado de esta semana. Sin esto el mail
+            # del martes 05/01/2027 habría salido solo con ese partido.
+            if m.get("walkover"):
+                continue
             if m.get("score_home") is None or m.get("score_away") is None:
                 continue
             try:
@@ -190,11 +193,16 @@ body { margin: 0; padding: 0; background: #FAF6F1; font-family: Arial, sans-seri
 .no-matches { color: #888; font-size: 14px; font-style: italic; text-align: center; padding: 20px 0; }
 """
 
-def fixtures_wording(matches: list[dict]) -> tuple[str, str, str]:
+def fixtures_wording(matches: list[dict], opener_year: int | None = None) -> tuple[str, str, str]:
     """Textos del email según si los partidos son solo del finde o de la semana.
 
     (subtítulo del header, frase del saludo, título de la sección)
+    `opener_year`: primer mail de la temporada (todavía no se jugó ningún partido).
     """
+    if opener_year:
+        return (f"¡Arranca la temporada {opener_year}!",
+                f"vuelve el fútbol del CLT: estos son los primeros partidos de la temporada {opener_year}",
+                "Primeros partidos")
     if matches and all(date.fromisoformat(m["date"]).weekday() >= 5 for m in matches):
         return ("Este fin de semana juega el CLT",
                 "este finde el CLT tiene partidos",
@@ -204,8 +212,9 @@ def fixtures_wording(matches: list[dict]) -> tuple[str, str, str]:
             "Próximos partidos")
 
 
-def build_fixtures_html(nombre: str, email: str, matches: list[dict]) -> str:
-    header_sub, greeting, section_title = fixtures_wording(matches)
+def build_fixtures_html(nombre: str, email: str, matches: list[dict],
+                        opener_year: int | None = None) -> str:
+    header_sub, greeting, section_title = fixtures_wording(matches, opener_year)
 
     if matches:
         cards = ""
@@ -314,7 +323,7 @@ def _now_utc() -> datetime:
 
 
 def save_queue(kind: str, subject: str, items: list[dict], pending: list[dict],
-               created_at: str | None = None) -> None:
+               created_at: str | None = None, opener_year: int | None = None) -> None:
     """Persist who still needs this newsletter, plus what to send them.
 
     The matches/results are stored alongside the addresses on purpose: the retry
@@ -326,6 +335,7 @@ def save_queue(kind: str, subject: str, items: list[dict], pending: list[dict],
             "kind": kind,
             "subject": subject,
             "created_at": created_at or _now_utc().isoformat(timespec="seconds"),
+            "opener_year": opener_year,
             "items": items,
             "pending": [
                 {"email": (p.get("email") or "").strip(),
@@ -364,7 +374,8 @@ def queue_age_hours(q: dict) -> float:
 
 
 def send_batch(api_key: str, kind: str, subject: str, items: list[dict],
-               recipients: list[dict], dry_run: bool) -> tuple[int, int, list[dict]]:
+               recipients: list[dict], dry_run: bool,
+               opener_year: int | None = None) -> tuple[int, int, list[dict]]:
     """Send one newsletter to each recipient, stopping at the daily cap.
 
     Returns (sent, failed, pending): `pending` are the recipients never reached
@@ -378,7 +389,7 @@ def send_batch(api_key: str, kind: str, subject: str, items: list[dict],
         nombre = (person.get("nombre") or "").strip() or "hincha"
 
         if kind == "fixtures":
-            html = build_fixtures_html(nombre, email, items)
+            html = build_fixtures_html(nombre, email, items, opener_year)
         else:
             html = build_results_html(nombre, email, items)
 
@@ -418,14 +429,15 @@ def run_resume(api_key: str, dry_run: bool) -> None:
 
     print(f"Retomando tanda '{q.get('kind')}' de hace {age:.1f}h — {len(pending)} pendientes")
     sent, failed, still = send_batch(api_key, q["kind"], q["subject"], q["items"],
-                                    pending, dry_run)
+                                    pending, dry_run, q.get("opener_year"))
 
     if dry_run:
         print(f"\n[DRY RUN] Enviados: {sent}, Fallidos: {failed}, Pendientes: {len(still)}")
         return
 
     if still:
-        save_queue(q["kind"], q["subject"], q["items"], still, created_at=q.get("created_at"))
+        save_queue(q["kind"], q["subject"], q["items"], still, created_at=q.get("created_at"),
+                   opener_year=q.get("opener_year"))
         print(f"\nEnviados: {sent}, Fallidos: {failed}. Quedan {len(still)} para el "
               f"próximo intento.")
     else:
@@ -469,6 +481,8 @@ def main():
     # (y ni siquiera se consulta la lista de suscriptores).
     print("Loading fixtures...")
     fixtures = load_fixtures()
+    # Primer mail de la temporada: el fixture nuevo ya está pero no se jugó nada
+    opener_year = fixtures.get("year") if fixtures.get("status") == "por_arrancar" else None
 
     if args.fixtures:
         matches = get_upcoming_matches(fixtures)
@@ -480,6 +494,8 @@ def main():
         # Build a personalized subject mentioning the main rival of the weekend
         main_match = next((m for m in matches if "may" in m["category"].lower()), matches[0])
         subject = f"El CLT juega vs {main_match['opponent']} este {format_date_es(main_match['date']).split()[0]}"
+        if opener_year:
+            subject = f"Arranca la temporada {opener_year}: e{subject[1:]}"
 
     if args.results:
         results = get_recent_results(fixtures)
@@ -514,8 +530,10 @@ def main():
     kind = "fixtures" if args.fixtures else "results"
     items = matches if args.fixtures else results
 
+    if kind != "fixtures":
+        opener_year = None
     sent, failed, pending = send_batch(api_key, kind, subject, items, subscribers,
-                                       args.dry_run)
+                                       args.dry_run, opener_year)
 
     print(f"\nDone. Sent: {sent}, Failed: {failed}")
 
@@ -524,7 +542,7 @@ def main():
             print(f"ATENCIÓN: {len(pending)} sin enviar por cupo. No se encolan en modo "
                   f"test/only/dry-run.", file=sys.stderr)
         else:
-            save_queue(kind, subject, items, pending)
+            save_queue(kind, subject, items, pending, opener_year=opener_year)
             print(f"Quedaron {len(pending)} pendientes por el cupo diario: guardados en "
                   f"{QUEUE_FILE.name}, se envían solos cuando el cupo se renueve.")
     elif not manual and not args.dry_run:

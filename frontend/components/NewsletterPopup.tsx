@@ -1,6 +1,7 @@
 "use client"
 import { useEffect, useState } from "react"
 import { X } from "lucide-react"
+import { loadFixturesLive } from "@/lib/data"
 
 const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyaiac7v3g21NgLZ9cZK7xISffYOIhuJHW7xIA0Rrju2IjMBmh7dVThsabM2MNuyO7o1g/exec"
 const STORAGE_KEY = "clt_newsletter_dismissed"
@@ -15,6 +16,16 @@ export default function NewsletterPopup() {
   const [apellido, setApellido] = useState("")
   const [rol, setRol]           = useState<Rol | "">("")
   const [status, setStatus]     = useState<Status>("idle")
+  // Año de la temporada si terminó (receso de fin de año): cambia el texto de
+  // arriba para que nadie se anote esperando un mail el viernes.
+  const [finishedYear, setFinishedYear] = useState<number | null>(null)
+
+  useEffect(() => {
+    if (!visible) return
+    loadFixturesLive()
+      .then(d => setFinishedYear(d.status === "finalizada" ? d.year : null))
+      .catch(() => {})
+  }, [visible])
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -73,7 +84,9 @@ export default function NewsletterPopup() {
           <div>
             <p className="font-bold text-base" style={{ color: "#D4A843" }}>¡Seguí al CLT y enterate de todo!</p>
             <p className="text-sm mt-0.5" style={{ color: "#ffffff70" }}>
-              Próximos partidos, resultados, novedades y mucho más.
+              {finishedYear
+                ? `La temporada ${finishedYear} terminó. Suscribite y te avisamos cuando arranque la ${finishedYear + 1}.`
+                : "Próximos partidos, resultados, novedades y mucho más."}
             </p>
           </div>
           <button

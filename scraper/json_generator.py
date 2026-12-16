@@ -443,7 +443,8 @@ def _stage_for_label(stats: dict[str, list[dict]], cid: str | None, standings: l
 
     return max(candidates, key=score)["stage"]
 
-def _split_stage(conn, season: int, cat_id: str | None) -> str | None:
+def _split_stage(conn, season: int, cat_id: str | None,
+                 regular_label: str | None = None) -> str | None:
     """
     Nombre de la 2ª fase según dónde terminó CLT la fase regular: las divisionales
     grandes (14+ equipos, cantidad par) se parten al medio — la mitad de arriba
@@ -452,10 +453,9 @@ def _split_stage(conn, season: int, cat_id: str | None) -> str | None:
     todavía no cargó la serie con su nombre ("DIVISIONAL "A" TITULO").
     None si la categoría no tiene tabla regular de ese tipo.
     """
-    cat = next((c for c in FIXTURE_CATEGORIES if c["id"] == cat_id), None)
-    if cat is None:
+    label = regular_label or _regular_label(cat_id)
+    if label is None:
         return None
-    label = f"T{cat['torneo']}/{cat['serie']}"
     rows = conn.execute(
         "SELECT institution FROM league_standings WHERE season=? AND series=? ORDER BY rank",
         (season, label),
@@ -470,8 +470,16 @@ def _regular_label(cat_id: str | None) -> str | None:
     cat = next((c for c in FIXTURE_CATEGORIES if c["id"] == cat_id), None)
     return f"T{cat['torneo']}/{cat['serie']}" if cat else None
 
-def gen_league_context(conn, exclude_ids: set[str] | None = None):
+def gen_league_context(conn, exclude_ids: set[str] | None = None,
+                       regular_labels: dict[int, dict[str, str]] | None = None):
+    """
+    `regular_labels` = {temporada: {categoría: "T2/A"}}: la serie de la fase
+    regular de cada categoría en la temporada actual, tal como la detectó
+    gen_fixtures_live (puede cambiar de un año a otro si CLT sube o baja de
+    divisional). Para las demás temporadas se usa la serie de FIXTURE_CATEGORIES.
+    """
     exclude_ids = exclude_ids or set()
+    regular_labels = regular_labels or {}
     # Verificar que las tablas existen (pueden no existir en DBs antiguas)
     tables = {r[0] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'"
@@ -551,8 +559,9 @@ def gen_league_context(conn, exclude_ids: set[str] | None = None):
         stage = _stage_for_label(stats_cache[season_num], category, standings)
         # Tabla de una fase posterior que el Sistema A todavía no tiene con nombre:
         # sin esto quedaría rotulada como fase regular (stage None).
-        if stage is None and serie != _regular_label(category) and len(standings) < 14:
-            stage = _split_stage(conn, season_num, category) or "2ª Fase"
+        regular = regular_labels.get(season_num, {}).get(category or "") or _regular_label(category)
+        if stage is None and serie != regular and len(standings) < 14:
+            stage = _split_stage(conn, season_num, category, regular) or "2ª Fase"
 
         ctx = {
             "label":       serie,  # ej: "T2/AT"
@@ -913,6 +922,50 @@ def _db_category_matches(conn, season: int, cat_id: str, exclude_ids: set[str]) 
         out.append(m)
     return out
 
+def _regular_series(cat: dict, fetched: list[tuple[str, bool, list[dict]]]) -> str:
+    """
+    Código de la serie de la fase regular: la (no copa) cuyo primer partido es el
+    más temprano. Ante empate, o si no hay datos, la de FIXTURE_CATEGORIES.
+    """
+    firsts: dict[str, str] = {}
+    for serie, is_cup, api_matches in fetched:
+        if is_cup:
+            continue
+        dates = [m["date"] for m in api_matches if m.get("date")]
+        if dates:
+            firsts[serie] = min(dates)
+    if not firsts:
+        return cat["serie"]
+    earliest = min(firsts.values())
+    if firsts.get(cat["serie"]) == earliest:
+        return cat["serie"]
+    return min(firsts, key=lambda s: (firsts[s], s))
+
+def _division_from_series(series: str | None) -> str:
+    """'DIVISIONAL "B"' → 'Divisional B'; 'SUB-18 SERIE 3' → 'Serie 3'; '' si no se reconoce."""
+    text = _norm_text(series)
+    m = re.search(r'DIVISIONAL\s*"?\s*([A-Z0-9]{1,2})\b', text)
+    if m:
+        return f"Divisional {m.group(1)}"
+    m = re.search(r'\bSERIE\s*"?\s*(\d{1,2})\b', text)
+    if m:
+        return f"Serie {m.group(1)}"
+    return ""
+
+def _regular_division_from_db(conn, season: int, cat_id: str, exclude_ids: set[str] | None) -> str:
+    """División según la serie de fase regular más reciente de la categoría en la base."""
+    exclude_ids = exclude_ids or set()
+    rows = conn.execute(
+        "SELECT id, tournament, series FROM matches WHERE season=? ORDER BY datetime DESC",
+        (season,),
+    ).fetchall()
+    for r in rows:
+        if r["id"] in exclude_ids or classify_category(r["tournament"], r["series"]) != cat_id:
+            continue
+        if stage_from_series(r["series"]) is None:
+            return _division_from_series(r["series"])
+    return ""
+
 def _fetch_category_fixtures(cat: dict, season: int, conn=None,
                              exclude_ids: set[str] | None = None,
                              clt_series: dict[str, list[str]] | None = None,
@@ -943,13 +996,8 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
     current_stage = next((m.get("stage") for m in reversed(db_matches)
                           if m.get("stage") and not is_cup_stage(m.get("stage"))), None)
 
-    # Nombre para los próximos que solo trae el Sistema B (serie nueva sin cargar
-    # todavía en la base): "Fase Título" / "Permanencia y Descenso" según dónde
-    # terminó CLT la fase regular, o "2ª Fase" si no se puede saber.
-    phase2_name = (_split_stage(conn, season, cat["id"]) if conn is not None else None) or "2ª Fase"
-
     series_combos = _series_for_category(cat, clt_series, cup_series)
-    extra_found = []
+    fetched: list[tuple[str, bool, list[dict]]] = []   # (serie, es copa, partidos)
     for torneo, categoria, serie in series_combos:
         is_cup = torneo == CUP_TORNEO and torneo != cat["torneo"]
         params = {
@@ -966,9 +1014,24 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
 
         api_matches = [m for m in (_parse_api_match(r, True) for r in results) if m]
         api_matches += [m for m in (_parse_api_match(u, False) for u in upcoming) if m]
-        if not api_matches:
-            continue
-        is_extra = serie != cat["serie"]
+        if api_matches:
+            fetched.append((serie, is_cup, api_matches))
+
+    # Serie de la fase regular: la que arranca primero. Normalmente es la de
+    # FIXTURE_CATEGORIES, pero de un año a otro CLT puede subir o bajar de
+    # divisional y la liga le asigna otra (ej. Más 40 "M40S2" → "M40S1"). Sin
+    # esto, en la temporada nueva todos los partidos quedaban rotulados "2ª Fase".
+    regular = _regular_series(cat, fetched)
+
+    # Nombre para los próximos que solo trae el Sistema B (serie nueva sin cargar
+    # todavía en la base): "Fase Título" / "Permanencia y Descenso" según dónde
+    # terminó CLT la fase regular, o "2ª Fase" si no se puede saber.
+    phase2_name = (_split_stage(conn, season, cat["id"], f"T{cat['torneo']}/{regular}")
+                   if conn is not None else None) or "2ª Fase"
+
+    extra_found = []
+    for serie, is_cup, api_matches in fetched:
+        is_extra = serie != regular
         if is_extra:
             extra_found.append(serie)
 
@@ -1000,6 +1063,14 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
                 existing.update(played=True, score_home=m["score_home"], score_away=m["score_away"])
 
     matches = list(merged.values())
+
+    # Walkover "administrativo": la liga lo carga sin hora y con una fecha
+    # ficticia (el de Más 40 vs Sa.Fe.Ma, fecha 12 de la fase regular, figura el
+    # 30/12/2026). Se marca para que no cuente como resultado reciente: si no, el
+    # mail del martes 05/01 habría salido solo con ese partido.
+    for m in matches:
+        if m.get("played") and not m.get("time") and "WALKOVER" in (m.get("venue") or "").upper():
+            m["walkover"] = True
 
     # Partidos de vuelta tentativos — solo para categorías ida_vuelta (juveniles)
     # y SOLO mientras no haya datos reales de una fase posterior. Cuando la liga
@@ -1063,18 +1134,80 @@ def _fetch_category_fixtures(cat: dict, season: int, conn=None,
     else:
         round_label = "1ª Rueda"
 
+    # Si CLT cambió de divisional, el texto fijo de FIXTURE_CATEGORIES ya no
+    # sirve: se toma del nombre de la serie en el Sistema A ('DIVISIONAL "B"' →
+    # "Divisional B") y, si todavía no hay partidos jugados, se deja vacío.
+    if regular == cat["serie"]:
+        division, copa = cat["division"], cat["copa"]
+    else:
+        division = (_regular_division_from_db(conn, season, cat["id"], exclude_ids)
+                    if conn is not None else "")
+        copa = ""
+
     return {
         "id":       cat["id"],
         "name":     cat["name"],
-        "division": cat["division"],
-        "copa":     cat["copa"],
+        "division": division,
+        "copa":     copa,
         "round":    round_label,
-        "series":   [series_combos[0][2]] + extra_found,
+        "series":   [regular] + extra_found,
         "matches":  matches,
     }
 
-def gen_fixtures_live(season: int, conn=None, exclude_ids: set[str] | None = None):
-    """Genera fixtures_live.json con el calendario de CLT (base SQLite + APIs del Sistema B)."""
+# ── Estado de la temporada ────────────────────────────────────────────────────
+# Lo usan el sitio (cartel "Temporada finalizada", textos del popup y de la
+# portada) y los mails (aviso en la bienvenida, primer mail de la temporada,
+# reporte del jueves). Los envíos del newsletter NO dependen de esto: salen solos
+# si hay partidos o resultados en la semana y se cortan solos si no los hay.
+#   "por_arrancar": la temporada ya tiene fixture pero no se jugó ningún partido
+#   "en_curso":     hay partidos próximos, o el último se jugó hace poco
+#   "finalizada":   no queda nada programado, el último partido fue hace 7+ días
+#                   y ya es noviembre en adelante (o el año calendario siguiente).
+#                   La condición del mes evita confundir un parate de mitad de año
+#                   (en 2026 hubo 7 semanas sin partidos por el Mundial) con el
+#                   fin de la temporada.
+UY_TZ = timezone(timedelta(hours=-3))
+SEASON_OVER_DAYS = 7
+SEASON_OVER_FROM_MONTH = 11
+
+def season_status(categories: list[dict], year: int, today=None) -> str:
+    today = today or datetime.now(UY_TZ).date()
+    all_matches = [m for c in categories for m in c.get("matches", [])]
+    played_dates = sorted(m["date"] for m in all_matches
+                          if m.get("played") and not m.get("walkover") and m.get("date"))
+    upcoming = any(not m.get("played") and not m.get("tentative") for m in all_matches)
+    if not played_dates:
+        return "por_arrancar"
+    if upcoming:
+        return "en_curso"
+    try:
+        last = datetime.strptime(played_dates[-1], "%Y-%m-%d").date()
+    except ValueError:
+        return "en_curso"
+    late_in_year = today.year > year or today.month >= SEASON_OVER_FROM_MONTH
+    if late_in_year and (today - last).days >= SEASON_OVER_DAYS:
+        return "finalizada"
+    return "en_curso"
+
+def current_season(conn) -> int:
+    """
+    Temporada a mostrar en "Actualidad" y en los mails: la más nueva donde CLT
+    tiene algo, sea un partido en la base o una serie del Sistema B descubierta
+    por el extractor (con fixture publicado aunque no se haya jugado nada). Así
+    la temporada nueva aparece apenas la liga publica el fixture, y no recién
+    cuando se juega el primer partido (que es cuando entra a la base).
+    """
+    tables = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'"
+    ).fetchall()}
+    seasons = [conn.execute("SELECT MAX(season) FROM matches").fetchone()[0]]
+    for t in ("league_standings", "league_clt_series", "league_clt_cup_series"):
+        if t in tables:
+            seasons.append(conn.execute(f"SELECT MAX(season) FROM {t}").fetchone()[0])
+    return max(s for s in seasons if s is not None)
+
+def build_fixtures_live(season: int, conn=None, exclude_ids: set[str] | None = None) -> dict:
+    """Arma el contenido de fixtures_live.json (base SQLite + APIs del Sistema B)."""
     print(f"  Bajando fixtures live (temporada {season})...")
     clt_series = _clt_series_from_db(conn, season) if conn is not None else {}
     cup_series = _clt_cup_series_from_db(conn, season) if conn is not None else []
@@ -1091,14 +1224,33 @@ def gen_fixtures_live(season: int, conn=None, exclude_ids: set[str] | None = Non
         print(f"    {cat['name']}: {total} partidos ({played} jugados, {total - played} próximos)")
         categories.append(cat_data)
 
-    data = {
+    year = season + 1913
+    status = season_status(categories, year)
+    print(f"    Estado de la temporada {year}: {status}")
+    return {
         "season":     season,
-        "year":       season + 1913,
+        "year":       year,
+        "status":     status,
         "generated":  datetime.now(timezone.utc).isoformat(),
         "categories": categories,
     }
+
+def gen_fixtures_live(season: int, conn=None, exclude_ids: set[str] | None = None) -> dict:
+    """Genera fixtures_live.json. Retorna los datos escritos."""
+    data = build_fixtures_live(season, conn, exclude_ids)
+    if conn is not None:
+        latest_played = conn.execute("SELECT MAX(season) FROM matches").fetchone()[0]
+        if (latest_played is not None and season > latest_played
+                and not any(c["matches"] for c in data["categories"])):
+            # La temporada nueva apareció (ej. CLT figura en una tabla vacía) pero
+            # todavía no hay ningún partido publicado: se sigue mostrando la
+            # anterior, que además es lo que exige el health check del workflow.
+            print(f"  Temporada {season} sin partidos publicados todavía — "
+                  f"se sigue mostrando la {latest_played}")
+            data = build_fixtures_live(latest_played, conn, exclude_ids)
     write_json(OUT_DIR / "fixtures_live.json", data,
-               f"fixtures_live.json ({len(categories)} categorías)")
+               f"fixtures_live.json ({len(data['categories'])} categorías, {data['status']})")
+    return data
 
 # ──────────────────────────────────────────────────────────────────────────────
 # last_updated.json — timestamp
@@ -1136,12 +1288,20 @@ def main():
     gen_match_details(conn, exclude_ids)
     gen_player_index(conn, exclude_ids)
     gen_players_stats(conn, exclude_ids)
-    gen_league_context(conn, exclude_ids)
     gen_last_updated(conn)
 
-    # Fixtures live — siempre la temporada más reciente
-    latest = conn.execute("SELECT MAX(season) as s FROM matches").fetchone()["s"]
-    gen_fixtures_live(latest, conn, exclude_ids)
+    # Fixtures live — la temporada más reciente con datos de CLT (incluye la
+    # temporada nueva apenas la liga publica el fixture, antes del primer partido)
+    fixtures = gen_fixtures_live(current_season(conn), conn, exclude_ids)
+
+    # Tablas de liga. Va después de fixtures porque usa la serie de fase regular
+    # que se detectó ahí para la temporada actual (cambia si CLT sube o baja).
+    by_id = {c["id"]: c for c in FIXTURE_CATEGORIES}
+    regular_labels = {fixtures["season"]: {
+        c["id"]: f"T{by_id[c['id']]['torneo']}/{c['series'][0]}"
+        for c in fixtures["categories"] if c["id"] in by_id and c.get("series")
+    }}
+    gen_league_context(conn, exclude_ids, regular_labels)
 
     conn.close()
     print("\nListo.")

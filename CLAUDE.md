@@ -10,7 +10,7 @@ Dashboard web público que muestra toda la historia de partidos de fútbol del *
 
 ---
 
-## Estado actual del proyecto (al 16/05/2026 — newsletter completo en producción)
+## Estado actual del proyecto (al 16/12/2026 — temporada 2026 terminada, 2027 arranca sola)
 
 ### 📋 Planes pendientes (NO ejecutar sin coordinar)
 
@@ -62,6 +62,7 @@ Mapeo exhaustivo de TODAS las APIs — **Validado en vivo el 22/03/2026:**
 | **Actualidad — Resultados** | ✅ Rediseñado | Nuevo layout: barra de color lateral, marcador grande, CLT siempre a la izquierda, badge V/E/D prominente. Muestra último partido por categoría ordenado por fecha. |
 | **Actualidad — Tablas** | ✅ Listo | Standings completos con CLT resaltado + goleadores, tabs por categoría (8 categorías) |
 | **Actualidad — Próximos (fixtures live)** | ✅ Listo | `fixtures_live.json` generado por `json_generator.py`: partidos jugados desde la base SQLite (todas las fases) + próximos desde APIs Sistema B, descubriendo las series de cada fase en `config.json`. 9 categorías. Muestra marcador si jugado, cancha si confirmada, badge PRÓXIMO, separador cuando cambia la fase (2ª Rueda, Copa de Oro). Los partidos tentativos (atenuados, borde punteado) solo se generan mientras la liga no cargó la 2ª fase. |
+| **Fin de temporada y arranque automático (dic 2026)** | ✅ Listo | El sitio y los mails detectan solos el receso de fin de año y el arranque de la temporada siguiente. No hay que tocar nada en enero ni cuando la liga publique el fixture 2027. Ver "🔁 Fin de temporada y arranque de la siguiente" abajo. |
 | **Copa de Campeones (dic 2026)** | ✅ Listo | Partidos jugados y próximos de la copa de fin de temporada (Reserva y Presenior en T113), rotulados por ronda en la página y en el mail. Ver "Copa de Campeones" en la sección de fixtures_live. |
 | **Segunda fase (sept 2026)** | ✅ Listo | Cuando arranca la 2ª fase la liga renombra torneos ("Mayores Masculino" → "MAYORES") y crea series nuevas ("SUB18 SERIE 3 RUEDA 2", "SUB14 COPA DE ORO"). Ahora las categorías se detectan por patrón (`classify_category` en Python, `lib/categories.ts` en el frontend) y las series nuevas se descubren solas desde `config.json`. Antes las juveniles quedaban con partidos transparentes y "Últimos resultados" mostraba partidos viejos. |
 | **Feature 1.B — Botón Compartir** | ✅ Live | `ShareButton.tsx` en header de `MatchModal`. Native share en mobile, dropdown WhatsApp + copiar link en desktop. Mensaje siempre desde perspectiva CLT. |
@@ -72,6 +73,44 @@ Mapeo exhaustivo de TODAS las APIs — **Validado en vivo el 22/03/2026:**
 | **Newsletter — Monitor semanal** | ✅ Live | `scraper/monitor_newsletter.py`. Cada **jueves** 11:00 UY manda resumen de suscriptores (total + breakdown por rol) solo a tomas.sanz00@gmail.com. Corre el jueves (no el viernes) para no gastar un email del cupo el día del envío grande, y para avisar con un día de anticipación. Alerta amarilla al 70% del **cupo mensual** (~241 suscriptores) y roja al 85% (~293). |
 | **Newsletter — Email de bienvenida** | ✅ Live | `scraper/send_welcome.py` + workflow `newsletter_welcome.yml` (cada hora, minuto 40, **todos los días menos martes y viernes** — los días de envío el cupo se reserva para el newsletter; se reanudan 21:40 UY, así al que se anota esos días le llega esa misma noche). Detecta suscriptores nuevos comparando el Sheet contra `scraper/welcomed_emails.json` (versionado en git) y les manda bienvenida vía Resend. Primera corrida siembra el archivo con los suscriptores existentes sin mandar emails. Si un envío falla por la dirección, se marca igual como saludado para no reintentar cada hora; **si falla por cupo agotado NO se marca** y lo retoma la corrida siguiente. |
 | **Newsletter — Cola de pendientes** | ✅ Listo | `scraper/newsletter_queue.json` + workflow `newsletter_drain.yml`. Cuando la lista no entra en el cupo diario de Resend, el envío se detiene al tocar el techo y guarda a quién le falta; esa misma noche, pasado el corte de las 21:00 UY, se drena solo. Ver "Cola de pendientes" abajo. |
+
+### 🔁 Fin de temporada y arranque de la siguiente (agregado 16/12/2026)
+
+La temporada de la liga es el año calendario (temporada = año − 1913: 2026 = T113, 2027 = T114). Antes la página de Actualidad tenía la temporada 113 y "Temporada 2026" escritas fijas en el código, y la temporada nueva recién aparecía cuando se jugaba el primer partido (es cuando entra al Sistema A). Ahora todo el cambio de año es automático.
+
+**Estado de la temporada (`status` en `fixtures_live.json`)** — lo calcula `season_status()` en `json_generator.py`:
+
+| Estado | Cuándo | Qué cambia |
+|---|---|---|
+| `por_arrancar` | Hay fixture de la temporada pero no se jugó ningún partido | Actualidad: badge "Por arrancar". Portada: "Arranca la temporada 2027 · Mayores · Local". **Primer mail del viernes:** asunto "Arranca la temporada 2027: el CLT juega vs…" y encabezado "¡Arranca la temporada 2027!". Monitor del jueves avisa que ya está el fixture |
+| `en_curso` | Hay partidos próximos o el último fue hace menos de 7 días | Nada especial (comportamiento de siempre) |
+| `finalizada` | Sin partidos programados, el último hace 7+ días **y** ya es noviembre o el año siguiente | Actualidad: badge "Finalizada" + texto explicando que la 2027 aparece sola. Portada: bloque "Temporada 2026 finalizada · Nos vemos en la temporada 2027". Popup de suscripción: "La temporada 2026 terminó. Suscribite y te avisamos cuando arranque la 2027". Mail de bienvenida: aviso de que por ahora no van a llegar mails. Monitor del jueves: "Temporada terminada, no salen newsletters" |
+
+> La condición del mes existe porque a mitad de año hay parates largos (en 2026, 7 semanas por el Mundial) que no son fin de temporada.
+
+**Los newsletters NO dependen del estado:** el del viernes sale solo si hay partidos en los próximos 7 días y el del martes solo si hubo resultados (ya era así). En el receso no sale nada y en 2027 arrancan solos con el primer fixture.
+
+**Walkovers con fecha ficticia (`"walkover": true` en `fixtures_live.json`):** la liga carga algunos walkovers administrativos sin hora y con una fecha inventada (el de Más 40 vs Sa.Fe.Ma, fecha 12 de la fase regular, figura el **30/12/2026**). Sin la marca, el mail de resultados del martes 05/01/2027 habría salido con ese único partido, y la portada lo habría mostrado como "último resultado" en enero. Se marcan los jugados con cancha "WALKOVER" y sin hora; el mail del martes, la franja de la portada y "Últimos resultados" los ignoran (en el frontend: `isPlaceholderWalkover` en `lib/data.ts`). Los walkovers con hora real (partido que no se presentó ese día) cuentan normal.
+
+**Cómo arranca 2027 sin tocar nada:**
+
+1. **Extractor (`--incremental`):** desde el 1/1 trabaja con la temporada del año calendario (`calendar_season()`), aunque la liga todavía no la haya creado. Busca las series de CLT en el Sistema B aunque no haya partidos jugados (`process_season(..., discover_league=True)`): primero los códigos conocidos y, apenas `config.json` liste la temporada nueva, todas las series de las categorías de CLT, mirando el fixture (`partidos/api.php`) porque las tablas vienen vacías. En pretemporada **no** corre el brute-force de respaldo (no encontraría nada y sumaría ~6 min). Mientras la liga no publique nada cada corrida tarda ~20 segundos. La 2026 deja de actualizarse el 1/1 (ya está cerrada).
+2. **Generador:** la temporada de Actualidad es `current_season()` = la más nueva con algo de CLT: partidos en la base **o** series del Sistema B descubiertas por el extractor. Si la temporada nueva aparece pero sin ningún partido publicado (ej. CLT figura en una tabla vacía), sigue mostrando la anterior (si no, el health check del workflow fallaba).
+3. **Serie de la fase regular dinámica (`_regular_series`):** de un año a otro CLT puede subir o bajar de divisional y la liga le asigna otro código (en 2026 Más 40 y Presenior subieron de la C a la B). La fase regular es la serie (no copa) cuyo primer partido es el más temprano; ante empate, la de `FIXTURE_CATEGORIES`. Sin esto, en la temporada nueva todos los partidos quedaban rotulados "2ª Fase". La misma serie se usa para rotular las tablas en `league_context.json` (por eso `gen_league_context` ahora corre después de `gen_fixtures_live`).
+4. **División del encabezado ("Divisional A"):** si la serie regular cambió respecto de `FIXTURE_CATEGORIES`, se toma del nombre de la serie en el Sistema A (`'DIVISIONAL "B"'` → "Divisional B", `'SUB-18 SERIE 3'` → "Serie 3") y queda vacía hasta que se juega el primer partido.
+5. **Frontend:** `app/actualidad/page.tsx` toma la temporada de `fixtures_live.json` (ya no hay `CURRENT_SEASON`). Categorías sin partidos todavía muestran "Todavía no hay partidos programados para X".
+
+**Verificado el 16/12/2026:** con datos reales de 2026 el generador produce exactamente los mismos JSON que antes (solo se agregan `status: "finalizada"` y la marca del walkover). Se simuló el arranque 2027 con un fixture ficticio (Mayores bajando a la "B"): temporada 114, estado `por_arrancar`, partidos sin rotular como 2ª fase, y "Divisional B" apenas se juega la fecha 1.
+
+**Textos de la portada:** el badge "NUEVA PLATAFORMA · 2026" pasó a "LIGA UNIVERSITARIA · DESDE 2003". La sección "Nueva camiseta 2026" se oculta sola cuando `fixtures_live.json` pasa a 2027 (`CAMISETA_YEAR` en `app/page.tsx`; si hay camiseta nueva, cambiar imagen, textos y ese año).
+
+**Qué mirar en marzo/abril 2027 (no hace falta hacer nada, solo confirmar):**
+
+| Síntoma | Causa probable | Solución |
+|---|---|---|
+| La liga ya publicó el fixture 2027 pero Actualidad sigue en 2026 | `config.json` todavía no lista la temporada 114 y CLT no está en ninguna serie con código conocido | En el log del step "Run incremental extractor" buscar `[S114]`. Se arregla solo cuando la liga actualiza `config.json`; si no, agregar el código nuevo a `KNOWN_CATEGORY_COMBOS` |
+| Una categoría 2027 dice "2ª Fase" desde la fecha 1 | La serie regular se detectó mal (por ejemplo, la liga cargó primero una serie de otra fase) | Revisar `series` de esa categoría en `fixtures_live.json`; el primer código es el que se tomó como fase regular |
+| El encabezado de una categoría no dice la división | CLT cambió de divisional y todavía no jugó ningún partido | Normal: aparece sola después de la fecha 1 |
 
 ### 📬 Troubleshooting del newsletter (julio 2026)
 
@@ -443,7 +482,9 @@ Para partidos jugados se agregan: `"played": true, "score_home": 1, "score_away"
 Campos opcionales: `"round": "7"` (número de fecha real de la liga, reinicia en cada fase — `fecha` es solo un contador secuencial), `"stage": "2ª Rueda"` (nombre de la fase; ausente en la fase regular).
 Para partidos de vuelta tentativos: `"tentative": true` — generados invirtiendo la localía cuando la API solo tiene ida. Se muestran atenuados con borde punteado y "2ª Rueda (fecha a confirmar)".
 
-Cada categoría además trae `"round"` con la fase actual ("1ª Rueda", "2ª Rueda", "Copa de Oro", "Ida y Vuelta") y `"series"` con los códigos del Sistema B consultados (el conocido + los descubiertos en `config.json`).
+Cada categoría además trae `"round"` con la fase actual ("1ª Rueda", "2ª Rueda", "Copa de Oro", "Ida y Vuelta") y `"series"` con los códigos del Sistema B donde CLT tiene partidos (el primero es la serie de la fase regular detectada; después las de fases posteriores y la copa).
+
+El archivo trae además `"status"` (`por_arrancar` / `en_curso` / `finalizada`, ver "🔁 Fin de temporada") y los partidos pueden traer `"walkover": true` (walkover administrativo con fecha ficticia, no cuenta como resultado reciente).
 
 **Nota importante:** `score_home`/`score_away` son siempre **local/visitante del partido** (igual que `matches.json`), NO goles de CLT. El frontend calcula el resultado de CLT a partir de `home: true/false`.
 
@@ -631,7 +672,7 @@ Modal reutilizable para ver el detalle de un partido sin salir de la página.
 Tiene 3 tabs: **Resultados | Tablas | Próximos**
 
 **Tab Resultados:**
-- Cards por categoría (las 9) mostrando el último partido jugado de T113, ordenadas por fecha
+- Cards por categoría (las 9) mostrando el último partido jugado de la temporada actual (la de `fixtures_live.json`; ya no está fija en 113), ordenadas por fecha
 - La categoría de cada partido se detecta con `classifyCategory(tournament, series)` de `lib/categories.ts` (por patrón: la liga renombra los torneos a mitad de temporada)
 - Badge V/E/D + marcador (local-visitante) + fecha + Local/Visitante
 - Click en card abre MatchModal con navegación entre partidos de T113

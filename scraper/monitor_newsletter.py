@@ -1,6 +1,6 @@
 """
 Sends a weekly subscriber count alert to tomas.sanz00@gmail.com.
-Runs every Friday before the fixtures newsletter.
+Runs every Thursday, the day before the fixtures newsletter.
 """
 
 import json
@@ -9,7 +9,7 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from newsletter_common import FROM_EMAIL, load_subscribers
+from newsletter_common import FROM_EMAIL, load_season_info, load_subscribers
 
 # La cola de pendientes del último envío (la deja send_newsletter.py cuando se
 # agota el cupo diario). El monitor la lee para reportar si quedó algo sin salir.
@@ -146,6 +146,28 @@ def build_html(subscribers: list[dict]) -> str:
       </p>
     </div>"""
 
+    # Estado de la temporada: para que el silencio del newsletter en el receso no
+    # parezca una falla.
+    status, year = load_season_info()
+    if status == "finalizada" and year:
+        temporada_html = f"""
+    <div style="background:white;border-left:4px solid #9B8B7A;padding:12px 18px;border-radius:8px;margin-bottom:20px;">
+      <p style="margin:0;color:#3A1A1A;font-size:13px;">
+        ⏸️ <b>Temporada {year} terminada.</b> No salen newsletters porque no hay partidos.
+        Cuando la liga publique el fixture {year + 1} arrancan solos, no hay que hacer nada.
+      </p>
+    </div>"""
+    elif status == "por_arrancar" and year:
+        temporada_html = f"""
+    <div style="background:white;border-left:4px solid #16a34a;padding:12px 18px;border-radius:8px;margin-bottom:20px;">
+      <p style="margin:0;color:#3A1A1A;font-size:13px;">
+        🚀 <b>Ya está el fixture {year}.</b> El viernes antes del primer partido sale el
+        primer newsletter de la temporada, con el asunto "Arranca la temporada {year}".
+      </p>
+    </div>"""
+    else:
+        temporada_html = ""
+
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
 <body style="margin:0;padding:0;background:#FAF6F1;font-family:Arial,sans-serif;">
@@ -157,7 +179,7 @@ def build_html(subscribers: list[dict]) -> str:
   <div style="height:3px;background:#D4A843;"></div>
   <div style="padding:28px 32px;">
     <p style="color:#888;font-size:12px;margin:0 0 16px;">{date_str}</p>
-    {alert_html}{tandas_html}{cola_html}
+    {temporada_html}{alert_html}{tandas_html}{cola_html}
     <div style="background:white;border-radius:12px;padding:24px;text-align:center;margin-bottom:20px;">
       <div style="font-size:48px;font-weight:bold;color:#6B2D2D;">{total}</div>
       <div style="font-size:14px;color:#888;margin-top:4px;">suscriptores activos</div>
@@ -168,7 +190,7 @@ def build_html(subscribers: list[dict]) -> str:
       {rol_rows}
     </table>
     <p style="color:#aaa;font-size:11px;text-align:center;margin-top:20px;">
-      Este reporte se envía automáticamente cada viernes antes del newsletter.
+      Este reporte se envía automáticamente cada jueves, un día antes del newsletter.
     </p>
   </div>
 </div>

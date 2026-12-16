@@ -168,6 +168,7 @@ export interface FixtureMatchLive {
   round?: string           // número de fecha real de la liga (reinicia en cada fase)
   stage?: string           // ej: "2ª Rueda", "Copa de Oro" — ausente en la fase regular
   match_id?: string        // id del partido en matches.json (solo jugados)
+  walkover?: boolean       // walkover administrativo con fecha ficticia: no cuenta como resultado reciente
 }
 
 export interface FixtureCategoryLive {
@@ -180,9 +181,16 @@ export interface FixtureCategoryLive {
   matches: FixtureMatchLive[]
 }
 
+// Estado de la temporada (lo calcula json_generator.py):
+//  "por_arrancar": ya hay fixture pero no se jugó ningún partido
+//  "en_curso":     hay partidos próximos o recientes
+//  "finalizada":   receso de fin de año, no queda nada programado
+export type SeasonStatus = "por_arrancar" | "en_curso" | "finalizada"
+
 export interface FixturesLive {
   season: number
   year: number
+  status?: SeasonStatus
   generated: string
   categories: FixtureCategoryLive[]
 }

@@ -2,7 +2,7 @@
 import { useEffect, useState, useRef } from "react"
 import Link from "next/link"
 import Image from "next/image"
-import { loadMatches, loadPlayersStats } from "@/lib/data"
+import { loadFixturesLive, loadMatches, loadPlayersStats } from "@/lib/data"
 import HeroLiveStrip from "@/components/HeroLiveStrip"
 import InternalTournamentBanner from "@/components/InternalTournamentBanner"
 
@@ -91,9 +91,20 @@ function FeatureCard({ title, desc }: { title: string; desc: string }) {
 }
 
 /* ── Landing page ───────────────────────────────────────────────────────────── */
+// La promo de la camiseta 2026 se oculta sola cuando arranca la temporada 2027
+// (cuando fixtures_live.json pasa a la temporada nueva). Si sale una camiseta
+// nueva, cambiar la imagen, los textos y este año.
+const CAMISETA_YEAR = 2026
+
 export default function LandingPage() {
   const stats = useStats()
   const [visible, setVisible] = useState(false)
+  const [seasonYear, setSeasonYear] = useState<number | null>(null)
+
+  useEffect(() => {
+    loadFixturesLive().then(d => setSeasonYear(d.year)).catch(() => {})
+  }, [])
+  const showCamiseta = seasonYear === null || seasonYear <= CAMISETA_YEAR
 
   useEffect(() => {
     const t = setTimeout(() => setVisible(true), 100)
@@ -120,7 +131,7 @@ export default function LandingPage() {
           <div className={`transition-all duration-500 ${visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
             <span className="inline-block text-[10px] sm:text-xs tracking-[0.25em] uppercase px-3 py-1 rounded-sm border font-medium"
               style={{ color: "#D4A843", borderColor: "#D4A84355" }}>
-              NUEVA PLATAFORMA &middot; 2026
+              Liga Universitaria &middot; desde 2003
             </span>
           </div>
 
@@ -251,8 +262,9 @@ export default function LandingPage() {
       </section>
 
       {/* ═══════════════════════════════════════════════════════════════════════
-          NUEVA CAMISETA 2026
+          NUEVA CAMISETA 2026 (se oculta sola al arrancar la temporada 2027)
       ═══════════════════════════════════════════════════════════════════════ */}
+      {showCamiseta && (
       <section className="py-14 sm:py-18" style={{ backgroundColor: "#1A0A0A" }}>
         <div className="max-w-4xl mx-auto px-6">
           <a
@@ -302,6 +314,7 @@ export default function LandingPage() {
           </a>
         </div>
       </section>
+      )}
 
       {/* ═══════════════════════════════════════════════════════════════════════
           CTA FINAL

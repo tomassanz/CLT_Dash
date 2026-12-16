@@ -3,7 +3,7 @@ extractor.py — Extractor histórico de partidos de CLT en la Liga Universitari
 
 Uso:
     python extractor.py --full              # extrae todas las temporadas (90-112)
-    python extractor.py --incremental       # solo la última temporada con datos
+    python extractor.py --incremental       # temporada actual (la del año calendario o la última con datos)
     python extractor.py --refetch-empty     # reintenta partidos sin alineación (última temporada)
     python extractor.py --refetch-empty 113 # idem, temporada específica
     python extractor.py --refetch-empty all # idem, todas las temporadas
@@ -16,6 +16,7 @@ import logging
 import sqlite3
 import time
 import random
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -456,6 +457,10 @@ def normalize_score(val):
     except (TypeError, ValueError):
         return None
 
+def calendar_season() -> int:
+    """Temporada del año calendario en Uruguay: 2026 → 113, 2027 → 114."""
+    return datetime.now(timezone(timedelta(hours=-3))).year - 1913
+
 def detect_latest_season() -> int:
     """Busca la última temporada que tiene torneos, empezando desde SEASON_MAX_PROBE."""
     log.info("Detectando temporada más reciente...")
@@ -543,10 +548,14 @@ def clt_in_sample(conn, season, torneo, serie, sample_rounds) -> bool:
             return True
     return False
 
-def fetch_league_season_data(conn, season: int):
+def fetch_league_season_data(conn, season: int, allow_bruteforce: bool = True):
     """
     Descubre y guarda posiciones, goleadores y valla de la liga para todas las series
     donde CLT aparece en esa temporada.
+
+    `allow_bruteforce=False` en pretemporada (CLT todavía sin partidos jugados):
+    las tablas están vacías, así que el barrido de respaldo no encontraría nada y
+    solo sumaría ~6 minutos a cada corrida.
 
     Las APIs de posiciones/goleadores/valla usan un esquema de parámetros diferente
     al de detallefechas: torneo=<id_numerico> y serie=<codigo_corto> (ej: AT, APD, BT...).
@@ -725,7 +734,7 @@ def fetch_league_season_data(conn, season: int):
     #    ninguna serie (por ejemplo si la liga renumeró los torneos). Con
     #    config.json OK este barrido es redundante (lista las mismas series de
     #    torneo/categoría 2/1) y costaría ~6 minutos de más en cada corrida.
-    if not config_combos or not found_any:
+    if allow_bruteforce and (not config_combos or not found_any):
         log.warning("  [S%d] Respaldo: brute-force de mayores (config_combos=%d, encontrado=%s)",
                     season, len(config_combos), found_any)
         for torneo_id in TORNEO_IDS:
@@ -913,13 +922,21 @@ def refetch_empty_matches(conn, season: int | None = None):
     log.info("Rescatados con datos: %d / %d", rescued, len(rows))
 
 
-def process_season(conn, season: int, skip_sampling: bool = False):
+def process_season(conn, season: int, skip_sampling: bool = False,
+                   discover_league: bool = False):
+    """
+    `discover_league=True` (modo incremental): busca las series de CLT en el
+    Sistema B aunque la temporada todavía no tenga partidos jugados. Es lo que
+    hace aparecer el fixture de una temporada nueva antes del primer partido.
+    """
     torneos = get_torneos(season)
     if not torneos:
-        log.info("[S%d] Sin torneos", season)
-        return
-
-    log.info("[S%d] %d torneos", season, len(torneos))
+        log.info("[S%d] Sin torneos en el Sistema A", season)
+        if not discover_league:
+            return
+        torneos = []
+    else:
+        log.info("[S%d] %d torneos", season, len(torneos))
     for t in torneos:
         torneo = (t.get("nombre") or "").strip()
         if not torneo:
@@ -931,13 +948,14 @@ def process_season(conn, season: int, skip_sampling: bool = False):
                 continue
             process_series(conn, season, torneo, serie, skip_sampling=skip_sampling)
 
-    # Descargar datos de liga (posiciones, goleadores, valla) para esta temporada
-    # Solo si CLT tiene partidos en la temporada
+    # Descargar datos de liga (posiciones, goleadores, valla) para esta temporada.
+    # Si CLT todavía no jugó, solo en modo incremental (pretemporada: se buscan los
+    # partidos programados) y sin el barrido de respaldo.
     has_matches = conn.execute(
         "SELECT 1 FROM matches WHERE season=? LIMIT 1", (season,)
     ).fetchone()
-    if has_matches:
-        fetch_league_season_data(conn, season)
+    if has_matches or discover_league:
+        fetch_league_season_data(conn, season, allow_bruteforce=bool(has_matches))
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Entrypoint
@@ -965,8 +983,13 @@ def main():
     latest = detect_latest_season()
 
     if args.incremental:
+        # Desde el 1 de enero se trabaja con la temporada del año nuevo aunque la
+        # liga todavía no la haya creado: así el fixture aparece (y el mail del
+        # viernes sale) apenas lo publica, sin tocar nada. Mientras no haya nada
+        # cada corrida es corta (unos pocos requests).
+        latest = max(latest, calendar_season())
         log.info("=== Modo incremental — temporada %d ===", latest)
-        process_season(conn, latest, skip_sampling=True)
+        process_season(conn, latest, skip_sampling=True, discover_league=True)
         # Rescate de partidos vacíos en la temporada activa (alineaciones que
         # la liga cargó después de la corrida anterior del cron).
         refetch_empty_matches(conn, season=latest)

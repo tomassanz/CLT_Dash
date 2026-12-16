@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 SUBSCRIBERS_URL = "https://script.google.com/macros/s/AKfycbyaiac7v3g21NgLZ9cZK7xISffYOIhuJHW7xIA0Rrju2IjMBmh7dVThsabM2MNuyO7o1g/exec"
 FROM_EMAIL = "CLT Fútbol <noticias@cltfutbol.com.uy>"
@@ -62,6 +63,20 @@ def load_subscribers() -> list[dict]:
             seen.add(email)
             unique.append(sub)
     return unique
+
+
+DATA_DIR = Path(__file__).parent.parent / "frontend" / "public" / "data"
+
+
+def load_season_info() -> tuple[str | None, int | None]:
+    """(estado, año) de la temporada según fixtures_live.json: estado es
+    "por_arrancar", "en_curso" o "finalizada" (lo calcula json_generator.py).
+    (None, None) si el archivo no está o no se puede leer."""
+    try:
+        data = json.loads((DATA_DIR / "fixtures_live.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, None
+    return data.get("status"), data.get("year")
 
 
 def unsubscribe_url(email: str) -> str:

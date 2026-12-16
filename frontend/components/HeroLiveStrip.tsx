@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react"
 import Link from "next/link"
 import { loadFixturesLive } from "@/lib/data"
-import type { FixturesLive, FixtureMatchLive } from "@/lib/types"
+import type { FixturesLive, FixtureMatchLive, SeasonStatus } from "@/lib/types"
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -87,7 +87,7 @@ function pickPastResult(categories: FixturesLive["categories"]): PastResult | nu
 
     for (const cat of categories) {
       for (const m of cat.matches) {
-        if (!m.played) continue
+        if (!m.played || m.walkover) continue  // walkover con fecha ficticia: no es "reciente"
         const days = -daysFromToday(m.date) // positive = in the past
         if (days < 0 || days > windowDays) continue
         const res = getMatchResult(m)
@@ -188,12 +188,14 @@ const RESULT_STYLES: Record<Result, { label: string; color: string; bg: string }
 export default function HeroLiveStrip() {
   const [past, setPast] = useState<PastResult | null | "loading">("loading")
   const [next, setNext] = useState<NextMatch | null | "loading">("loading")
+  const [season, setSeason] = useState<{ year: number; status?: SeasonStatus } | null>(null)
 
   useEffect(() => {
     loadFixturesLive()
       .then(data => {
         setPast(pickPastResult(data.categories))
         setNext(pickNextMatch(data.categories))
+        setSeason({ year: data.year, status: data.status })
       })
       .catch(() => {
         setPast(null)
@@ -203,9 +205,13 @@ export default function HeroLiveStrip() {
 
   const hasPast = past !== "loading" && past !== null
   const hasNext = next !== "loading" && next !== null
+  // Receso de fin de año: en lugar del próximo partido, un aviso de que la
+  // temporada terminó (si no, la franja desaparecía sin explicación).
+  const seasonOver = !hasNext && season?.status === "finalizada"
+  const seasonOpener = season?.status === "por_arrancar"
 
   if (past === "loading" && next === "loading") return null
-  if (!hasPast && !hasNext) return null
+  if (!hasPast && !hasNext && !seasonOver) return null
 
   return (
     <div
@@ -252,14 +258,14 @@ export default function HeroLiveStrip() {
       })()}
 
       {/* ── Separator label ── */}
-      {hasPast && hasNext && (
+      {hasPast && (hasNext || seasonOver) && (
         <div
           className="flex items-center gap-2 px-4 py-1.5"
           style={{ backgroundColor: "#FFFFFF08", borderColor: "#D4A84322" }}
         >
           <div className="flex-1 h-px" style={{ backgroundColor: "#D4A84322" }} />
           <span className="text-[10px] uppercase tracking-[0.2em] font-bold" style={{ color: "#D4A84366" }}>
-            Próximos
+            {hasNext ? "Próximos" : "Receso"}
           </span>
           <div className="flex-1 h-px" style={{ backgroundColor: "#D4A84322" }} />
         </div>
@@ -293,7 +299,7 @@ export default function HeroLiveStrip() {
               {/* Center: match info */}
               <div className="flex-1 min-w-0">
                 <div className="text-xs uppercase tracking-widest font-semibold mb-0.5" style={{ color: "#D4A84399" }}>
-                  Próximo · {n.categoryName} · {n.home ? "Local" : "Visita"}
+                  {seasonOpener && season ? `Arranca la temporada ${season.year}` : "Próximo"} · {n.categoryName} · {n.home ? "Local" : "Visita"}
                 </div>
                 <div className="text-base font-bold text-white truncate">
                   vs {n.opponent}
@@ -309,6 +315,36 @@ export default function HeroLiveStrip() {
           </Link>
         )
       })()}
+
+      {/* ── Season over block ── */}
+      {seasonOver && season && (
+        <Link
+          href="/actualidad?tab=resultados"
+          className="block px-4 py-3 hover:bg-white/5 transition-colors group"
+        >
+          <div className="flex items-start gap-3">
+            <div className="shrink-0 mt-0.5">
+              <span
+                className="inline-block text-xs font-bold px-2 py-0.5 rounded-full uppercase tracking-wide"
+                style={{ color: "#D4A843", backgroundColor: "#D4A84322" }}
+              >
+                Fin
+              </span>
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="text-xs uppercase tracking-widest font-semibold mb-0.5" style={{ color: "#D4A84399" }}>
+                Temporada {season.year} finalizada
+              </div>
+              <div className="text-base font-bold text-white">
+                Nos vemos en la temporada {season.year + 1}
+              </div>
+              <div className="text-xs mt-1 group-hover:underline" style={{ color: "#D4A843BB" }}>
+                Ver cómo terminó cada categoría →
+              </div>
+            </div>
+          </div>
+        </Link>
+      )}
 
     </div>
   )

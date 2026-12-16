@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react"
 import { useSearchParams, useRouter } from "next/navigation"
 import { Calendar, Home, Plane, Trophy, Clock, ChevronRight, ChevronDown, ChevronUp } from "lucide-react"
 import type { Match, MatchDetail, LeagueContext, SeriesLeagueContext, FixturesLive, FixtureCategoryLive } from "@/lib/types"
-import { loadMatches, loadMatchDetail, loadLeagueContext, loadFixturesLive, rival, formatDate, toProperCase } from "@/lib/data"
+import { loadMatches, loadMatchDetail, loadLeagueContext, loadFixturesLive, rival, formatDate, toProperCase, isPlaceholderWalkover } from "@/lib/data"
 import ResultBadge from "@/components/ResultBadge"
 import MatchModal from "@/components/MatchModal"
 import { categoryOrder, categoryName, classifyCategory, categoryFromLabel } from "@/lib/categories"
@@ -11,7 +11,8 @@ import { categoryOrder, categoryName, classifyCategory, categoryFromLabel } from
 // ── Constants ────────────────────────────────────────────────────────────────
 
 const PENDING_CATEGORIES: string[] = []
-const CURRENT_SEASON = 113
+// La temporada que se muestra NO está fija: es la de fixtures_live.json, que el
+// generador cambia solo a la temporada nueva apenas la liga publica el fixture.
 
 // IDs de categorías cubiertas por fixtures_live.json (para no mostrarlas como pendientes)
 const LIVE_CATEGORY_IDS = new Set(["mayores", "reserva", "sub20", "sub18", "sub16", "sub14", "presenior", "mas40", "mas48"])
@@ -257,6 +258,7 @@ function lastMatchesByCategory(matches: Match[]): { category: string; match: Mat
   for (const m of matches) {
     // Los walkovers vienen con fecha ficticia futura (ej. 30/12): no son "último resultado"
     if (m.datetime && m.datetime.slice(0, 10) > now) continue
+    if (isPlaceholderWalkover(m)) continue
     const cat = classifyCategory(m.tournament, m.series)
     if (cat && !seen.has(cat)) seen.set(cat, m)
   }
@@ -399,11 +401,7 @@ export default function ActualidadPage() {
       .catch(() => {})
 
     loadMatches().then(m => setAllMatches(m)).catch(() => {})
-    loadLeagueContext().then(lc => {
-      setLeagueContext(lc)
-      const sorted = sortSeries(currentPhaseTables(lc[String(CURRENT_SEASON)] ?? []))
-      if (sorted.length > 0) setActiveLeagueTab(sorted[0].label)
-    }).catch(() => {})
+    loadLeagueContext().then(lc => setLeagueContext(lc)).catch(() => {})
   }, [])
 
   // Scroll al tope cuando se cambia de categoría
@@ -416,16 +414,21 @@ export default function ActualidadPage() {
     return () => cancelAnimationFrame(id)
   }, [activeSection, activeCatTab])
 
-  // Season 113 matches
-  const season113Matches = allMatches
-    .filter(m => m.season === CURRENT_SEASON && m.result !== null)
+  // Temporada actual: la de fixtures_live.json (2026 = 113, 2027 = 114...)
+  const currentSeason = fixturesLive?.season ?? null
+  const seasonYear = fixturesLive?.year ?? null
+  const seasonStatus = fixturesLive?.status
+
+  // Partidos jugados de la temporada actual
+  const seasonMatches = allMatches
+    .filter(m => m.season === currentSeason && m.result !== null)
     .sort((a, b) => {
       if (!a.datetime || !b.datetime) return 0
       return new Date(b.datetime).getTime() - new Date(a.datetime).getTime()
     })
 
   // Tablas de liga de la temporada actual, ordenadas por categoría y fase
-  const leagueSeries = sortSeries(currentPhaseTables(leagueContext[String(CURRENT_SEASON)] ?? []))
+  const leagueSeries = sortSeries(currentPhaseTables(leagueContext[String(currentSeason)] ?? []))
 
   async function openMatchModal(m: Match) {
     const detail = await loadMatchDetail(m.id)
@@ -452,13 +455,39 @@ export default function ActualidadPage() {
   }
 
   const activeCat = allCategories.find(c => c.id === activeCatTab)
-const activeLeagueCtx: SeriesLeagueContext | undefined = leagueSeries.find(s => s.label === activeLeagueTab)
+  const activeLeagueCtx: SeriesLeagueContext | undefined =
+    leagueSeries.find(s => s.label === activeLeagueTab) ?? leagueSeries[0]
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 sm:py-8 flex flex-col" style={{ minHeight: "calc(100vh - 160px)" }}>
       {/* Header */}
       <div className="mb-4">
-        <h1 className="text-2xl font-bold" style={{ color: "#6B2D2D" }}>Temporada 2026</h1>
+        <div className="flex items-center gap-2 flex-wrap">
+          <h1 className="text-2xl font-bold" style={{ color: "#6B2D2D" }}>Temporada {seasonYear}</h1>
+          {seasonStatus === "finalizada" && (
+            <span className="text-[10px] font-bold uppercase tracking-[0.15em] px-2 py-0.5 rounded-full"
+              style={{ backgroundColor: "#6B2D2D14", color: "#6B2D2D" }}>
+              Finalizada
+            </span>
+          )}
+          {seasonStatus === "por_arrancar" && (
+            <span className="text-[10px] font-bold uppercase tracking-[0.15em] px-2 py-0.5 rounded-full"
+              style={{ backgroundColor: "#D4A843", color: "white" }}>
+              Por arrancar
+            </span>
+          )}
+        </div>
+        {seasonStatus === "finalizada" && seasonYear && (
+          <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
+            La temporada terminó: acá quedan los resultados y las tablas finales de cada categoría.
+            Cuando la liga publique el fixture {seasonYear + 1}, los partidos nuevos van a aparecer solos.
+          </p>
+        )}
+        {seasonStatus === "por_arrancar" && (
+          <p className="text-xs text-gray-500 mt-1.5 leading-relaxed">
+            Ya está el fixture: en <strong>Partidos</strong> están los primeros de cada categoría.
+          </p>
+        )}
       </div>
 
       {/* ── Section Tabs ── */}
@@ -527,11 +556,25 @@ const activeLeagueCtx: SeriesLeagueContext | undefined = leagueSeries.find(s => 
                     <div className="px-4 py-2 flex items-center justify-between">
                       <div>
                         <span className="text-sm font-bold text-white">{activeCat.name}</span>
-                        <span className="text-xs text-white/60 ml-2">{activeCat.division}</span>
+                        {activeCat.division && (
+                          <span className="text-xs text-white/60 ml-2">{activeCat.division}</span>
+                        )}
                       </div>
-                      <span className="text-[10px] text-white/50 uppercase tracking-wider">{activeCat.round}</span>
+                      {activeCat.matches.length > 0 && (
+                        <span className="text-[10px] text-white/50 uppercase tracking-wider">{activeCat.round}</span>
+                      )}
                     </div>
                   </div>
+
+                  {activeCat.matches.length === 0 && (
+                    <div className="py-8 flex flex-col items-center justify-center">
+                      <Calendar size={28} strokeWidth={1.2} style={{ color: "#D4A843" }} />
+                      <p className="text-xs text-gray-400 mt-2 text-center max-w-xs leading-relaxed">
+                        Todavía no hay partidos programados para {activeCat.name}.
+                        Van a aparecer acá apenas la liga publique el fixture.
+                      </p>
+                    </div>
+                  )}
 
                   {(() => {
                     const upcomingMatches = activeCat.matches.filter(m =>
@@ -736,9 +779,9 @@ const activeLeagueCtx: SeriesLeagueContext | undefined = leagueSeries.find(s => 
                       key={s.label}
                       onClick={() => setActiveLeagueTab(s.label)}
                       className={`px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors ${
-                        activeLeagueTab === s.label ? "text-white" : "text-gray-500 bg-white hover:bg-gray-100"
+                        activeLeagueCtx?.label === s.label ? "text-white" : "text-gray-500 bg-white hover:bg-gray-100"
                       }`}
-                      style={activeLeagueTab === s.label ? { backgroundColor: "#6B2D2D" } : {}}
+                      style={activeLeagueCtx?.label === s.label ? { backgroundColor: "#6B2D2D" } : {}}
                     >
                       {seriesTabName(s, leagueSeries)}
                     </button>
@@ -792,7 +835,7 @@ const activeLeagueCtx: SeriesLeagueContext | undefined = leagueSeries.find(s => 
         {/* ════════════════════════════════════════════════════════════════════ */}
         {activeSection === "resultados" && (
           <WeekendResults
-            matches={season113Matches}
+            matches={seasonMatches}
             onMatchClick={openMatchModal}
           />
         )}
@@ -804,7 +847,7 @@ const activeLeagueCtx: SeriesLeagueContext | undefined = leagueSeries.find(s => 
           match={modalMatch}
           detail={modalDetail}
           onClose={() => { setModalMatch(null); setModalDetail(null) }}
-          allMatches={season113Matches}
+          allMatches={seasonMatches}
         />
       )}
     </div>

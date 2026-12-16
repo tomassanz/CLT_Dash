@@ -37,7 +37,21 @@ export function loadPlayerIndex(): Promise<PlayerIndex> {
 }
 
 export function loadFixturesLive(): Promise<FixturesLive> {
-  return loadJSON<FixturesLive>("/data/fixtures_live.json")
+  // Lo piden varios componentes de la misma página (portada, franja del hero,
+  // popup): se baja una sola vez para no sumar requests.
+  if (!fixturesLivePromise) {
+    fixturesLivePromise = loadJSON<FixturesLive>("/data/fixtures_live.json")
+      .catch(e => { fixturesLivePromise = null; throw e })
+  }
+  return fixturesLivePromise
+}
+let fixturesLivePromise: Promise<FixturesLive> | null = null
+
+// Walkover "administrativo": la liga lo carga sin hora y con una fecha ficticia
+// (el de Más 40 vs Sa.Fe.Ma, de la fase regular, figura el 30/12/2026). No sirve
+// como "último resultado" de la categoría.
+export function isPlaceholderWalkover(m: Match): boolean {
+  return (m.venue ?? "").toUpperCase().includes("WALKOVER") && / 00:00(:00)?$/.test(m.datetime ?? "")
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
