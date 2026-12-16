@@ -4,6 +4,8 @@ Newsletter sender for CLT Fútbol.
 Modes:
   --fixtures   Send upcoming weekend matches (run on Fridays)
   --results    Send recent match results (run on Tuesdays)
+  --holiday    Saludo de Navidad (24/12) o de Año Nuevo (31/12). Con "auto"
+               elige según la fecha y no hace nada fuera de esos días.
   --resume     Send whatever was left pending by an earlier batch
   --dry-run    Print emails to stdout without sending
 """
@@ -297,6 +299,104 @@ def build_results_html(nombre: str, email: str, results: list[dict]) -> str:
 </div></body></html>"""
 
 
+# ── Mails de fiestas (Navidad y Año Nuevo) ────────────────────────────────────
+
+# Las animaciones viven en el sitio (frontend/public/email/) y el mail las toma
+# de ahí. Se generan con holiday_gifs.py.
+EMAIL_IMG_DIR = DATA_DIR.parent / "email"
+EMAIL_IMG_URL = "https://www.cltfutbol.com.uy/email"
+
+# Días en que "--holiday auto" manda cada saludo (hora de Uruguay). El día
+# siguiente queda como margen por si GitHub dispara el envío muy tarde.
+HOLIDAY_DAYS = {
+    "navidad": {(12, 24), (12, 25)},
+    "anio_nuevo": {(12, 31), (1, 1)},
+}
+
+
+def holiday_for(today: date) -> str | None:
+    for occasion, days in HOLIDAY_DAYS.items():
+        if (today.month, today.day) in days:
+            return occasion
+    return None
+
+
+def holiday_item(occasion: str, today: date) -> dict:
+    """Todo lo que hace falta para armar el saludo. Va a la cola tal cual."""
+    if occasion == "navidad":
+        year = today.year if today.month == 12 else today.year - 1  # temporada que termina
+        gif = "navidad-clt.gif"
+    else:
+        year = today.year + 1 if today.month == 12 else today.year  # año que empieza
+        gif = f"anio-nuevo-{year}.gif"
+    # Si falta la animación (ej. nadie generó la del año nuevo), el mail sale sin ella
+    gif_url = f"{EMAIL_IMG_URL}/{gif}" if (EMAIL_IMG_DIR / gif).exists() else None
+    return {"occasion": occasion, "year": year, "gif": gif_url}
+
+
+def holiday_subject(item: dict) -> str:
+    if item["occasion"] == "navidad":
+        return "¡Feliz Navidad, familia CLT! 🎄"
+    return f"¡Feliz {item['year']}, familia CLT! 🎆"
+
+
+def build_holiday_html(nombre: str, email: str, item: dict) -> str:
+    year = item["year"]
+    if item["occasion"] == "navidad":
+        header_sub = "Felices fiestas"
+        title = f"¡Feliz Navidad, {nombre}!"
+        alt = "¡Feliz Navidad, familia CLT!"
+        paragraphs = [
+            f"Queremos darte las gracias por acompañar al CLT durante toda la temporada "
+            f"{year}. Cada partido que seguiste, cada resultado que festejaste (y cada uno "
+            f"que sufriste) hicieron más grande a la familia CLT.",
+            "Te deseamos una muy feliz Navidad junto a los tuyos.",
+        ]
+        cta_text, cta_url = "Repasá la temporada", "https://www.cltfutbol.com.uy/actualidad"
+    else:
+        header_sub = f"¡Feliz {year}!"
+        title = f"¡Feliz año nuevo, {nombre}!"
+        alt = f"¡Feliz {year}, familia CLT!"
+        paragraphs = [
+            f"Se termina el {year - 1} y no queríamos despedirlo sin agradecerte por ser "
+            f"parte de la familia CLT y seguir al club partido a partido, en todas las "
+            f"categorías.",
+            f"Que el {year} te traiga salud, alegrías y muchos goles. Cuando arranque la "
+            f"temporada te avisamos con los primeros partidos, como siempre.",
+        ]
+        cta_text, cta_url = "Visitá cltfutbol.com.uy", "https://www.cltfutbol.com.uy"
+
+    gif_html = ""
+    if item.get("gif"):
+        gif_html = (f'<img src="{item["gif"]}" width="520" alt="{alt}" '
+                    f'style="display:block;width:100%;max-width:520px;height:auto;border:0;">')
+    body = "".join(f'<p style="color:#3A1A1A;font-size:15px;line-height:1.55;">{p}</p>'
+                   for p in paragraphs)
+
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>{STYLE}</style></head>
+<body><div class="wrap">
+  <div class="header">
+    <p class="header-title">CLT Fútbol</p>
+    <p class="header-sub">{header_sub}</p>
+  </div>
+  <div class="gold-line"></div>
+  {gif_html}
+  <div class="content">
+    <p style="color:#6B2D2D;font-size:22px;font-weight:bold;margin:0 0 16px;">{title}</p>
+    {body}
+    <p style="color:#3A1A1A;font-size:15px;line-height:1.55;">Un abrazo y ¡vamos CLT!<br>
+      <strong style="color:#6B2D2D;">La familia CLT Fútbol</strong></p>
+    <div class="cta"><a href="{cta_url}">{cta_text}</a></div>
+  </div>
+  <div class="footer">
+    Carrasco Lawn Tennis · Liga Universitaria de Uruguay<br>
+    <a href="https://www.cltfutbol.com.uy" style="color:#6B2D2D;">cltfutbol.com.uy</a><br><br>
+    <a href="{unsubscribe_url(email)}" style="color:#aaa;">Darme de baja</a>
+  </div>
+</div></body></html>"""
+
+
 # ── Cola de pendientes ────────────────────────────────────────────────────────
 
 # El plan gratuito de Resend corta a los 100 emails por día (día calendario UTC,
@@ -390,6 +490,8 @@ def send_batch(api_key: str, kind: str, subject: str, items: list[dict],
 
         if kind == "fixtures":
             html = build_fixtures_html(nombre, email, items, opener_year)
+        elif kind == "holiday":
+            html = build_holiday_html(nombre, email, items[0])
         else:
             html = build_results_html(nombre, email, items)
 
@@ -454,6 +556,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--fixtures", action="store_true", help="Send upcoming fixtures email")
     parser.add_argument("--results", action="store_true", help="Send results email")
+    parser.add_argument("--holiday", choices=["auto", "navidad", "anio_nuevo"],
+                        help="Saludo de fiestas. 'auto' elige por la fecha (24-25/12 Navidad, "
+                             "31/12-1/1 Año Nuevo) y no manda nada otro día")
     parser.add_argument("--dry-run", action="store_true", help="Print without sending")
     parser.add_argument("--test", action="store_true", help="Send only to tomas.sanz00@gmail.com")
     parser.add_argument("--only", default="", help="Comma-separated emails to limit sending to (case-insensitive)")
@@ -461,12 +566,13 @@ def main():
                         help="Enviar los pendientes que dejó una tanda anterior por falta de cupo")
     args = parser.parse_args()
 
+    modes = sum(bool(x) for x in (args.fixtures, args.results, args.holiday))
     if args.resume:
-        if args.fixtures or args.results:
-            parser.error("--resume no se combina con --fixtures/--results: "
+        if modes:
+            parser.error("--resume no se combina con --fixtures/--results/--holiday: "
                          "la cola ya sabe qué mandar")
-    elif not args.fixtures and not args.results:
-        parser.error("Specify --fixtures or --results")
+    elif modes != 1:
+        parser.error("Specify one of --fixtures, --results or --holiday")
 
     import os
     api_key = os.environ.get("RESEND_API_KEY", "")
@@ -477,12 +583,28 @@ def main():
         run_resume(api_key, args.dry_run)
         return
 
-    # Primero mirar si hay algo para contar; si no lo hay, no se envía nada
-    # (y ni siquiera se consulta la lista de suscriptores).
-    print("Loading fixtures...")
-    fixtures = load_fixtures()
-    # Primer mail de la temporada: el fixture nuevo ya está pero no se jugó nada
-    opener_year = fixtures.get("year") if fixtures.get("status") == "por_arrancar" else None
+    opener_year = None
+    if args.holiday:
+        today = now_uy().date()
+        occasion = holiday_for(today) if args.holiday == "auto" else args.holiday
+        if not occasion:
+            print(f"Hoy ({today:%d/%m}) no es día de saludo de fiestas — no se envía nada.")
+            return
+        item = holiday_item(occasion, today)
+        subject = holiday_subject(item)
+        print(f"Saludo de fiestas: {occasion} {item['year']} "
+              f"({'con' if item['gif'] else 'SIN'} animación)")
+        if not item["gif"]:
+            print(f"WARN: no está la animación en {EMAIL_IMG_DIR} — el mail sale sin ella. "
+                  f"Se genera con holiday_gifs.py.", file=sys.stderr)
+    else:
+        # Primero mirar si hay algo para contar; si no lo hay, no se envía nada
+        # (y ni siquiera se consulta la lista de suscriptores).
+        print("Loading fixtures...")
+        fixtures = load_fixtures()
+        # Primer mail de la temporada: el fixture nuevo ya está pero no se jugó nada
+        if fixtures.get("status") == "por_arrancar":
+            opener_year = fixtures.get("year")
 
     if args.fixtures:
         matches = get_upcoming_matches(fixtures)
@@ -527,8 +649,12 @@ def main():
               f"pendientes de hace {queue_age_hours(stale):.0f}h; se reemplaza por esta.",
               file=sys.stderr)
 
-    kind = "fixtures" if args.fixtures else "results"
-    items = matches if args.fixtures else results
+    if args.holiday:
+        kind, items = "holiday", [item]
+    elif args.fixtures:
+        kind, items = "fixtures", matches
+    else:
+        kind, items = "results", results
 
     if kind != "fixtures":
         opener_year = None

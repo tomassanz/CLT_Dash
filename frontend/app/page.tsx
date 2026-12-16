@@ -131,7 +131,7 @@ export default function LandingPage() {
           <div className={`transition-all duration-500 ${visible ? "opacity-100 translate-y-0" : "opacity-0 translate-y-4"}`}>
             <span className="inline-block text-[10px] sm:text-xs tracking-[0.25em] uppercase px-3 py-1 rounded-sm border font-medium"
               style={{ color: "#D4A843", borderColor: "#D4A84355" }}>
-              Liga Universitaria &middot; desde 2003
+              Liga Universitaria
             </span>
           </div>
 

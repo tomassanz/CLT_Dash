@@ -63,6 +63,7 @@ Mapeo exhaustivo de TODAS las APIs — **Validado en vivo el 22/03/2026:**
 | **Actualidad — Tablas** | ✅ Listo | Standings completos con CLT resaltado + goleadores, tabs por categoría (8 categorías) |
 | **Actualidad — Próximos (fixtures live)** | ✅ Listo | `fixtures_live.json` generado por `json_generator.py`: partidos jugados desde la base SQLite (todas las fases) + próximos desde APIs Sistema B, descubriendo las series de cada fase en `config.json`. 9 categorías. Muestra marcador si jugado, cancha si confirmada, badge PRÓXIMO, separador cuando cambia la fase (2ª Rueda, Copa de Oro). Los partidos tentativos (atenuados, borde punteado) solo se generan mientras la liga no cargó la 2ª fase. |
 | **Fin de temporada y arranque automático (dic 2026)** | ✅ Listo | El sitio y los mails detectan solos el receso de fin de año y el arranque de la temporada siguiente. No hay que tocar nada en enero ni cuando la liga publique el fixture 2027. Ver "🔁 Fin de temporada y arranque de la siguiente" abajo. |
+| **Saludos de fiestas (dic 2026)** | ✅ Listo | Mail de Navidad (24/12) y de Año Nuevo (31/12) a todos los suscriptores, con una animación de fútbol en bordó y dorado. Corre solo todos los años. Ver "🎄 Saludos de fiestas" abajo. |
 | **Copa de Campeones (dic 2026)** | ✅ Listo | Partidos jugados y próximos de la copa de fin de temporada (Reserva y Presenior en T113), rotulados por ronda en la página y en el mail. Ver "Copa de Campeones" en la sección de fixtures_live. |
 | **Segunda fase (sept 2026)** | ✅ Listo | Cuando arranca la 2ª fase la liga renombra torneos ("Mayores Masculino" → "MAYORES") y crea series nuevas ("SUB18 SERIE 3 RUEDA 2", "SUB14 COPA DE ORO"). Ahora las categorías se detectan por patrón (`classify_category` en Python, `lib/categories.ts` en el frontend) y las series nuevas se descubren solas desde `config.json`. Antes las juveniles quedaban con partidos transparentes y "Últimos resultados" mostraba partidos viejos. |
 | **Feature 1.B — Botón Compartir** | ✅ Live | `ShareButton.tsx` en header de `MatchModal`. Native share en mobile, dropdown WhatsApp + copiar link en desktop. Mensaje siempre desde perspectiva CLT. |
@@ -102,7 +103,7 @@ La temporada de la liga es el año calendario (temporada = año − 1913: 2026 =
 
 **Verificado el 16/12/2026:** con datos reales de 2026 el generador produce exactamente los mismos JSON que antes (solo se agregan `status: "finalizada"` y la marca del walkover). Se simuló el arranque 2027 con un fixture ficticio (Mayores bajando a la "B"): temporada 114, estado `por_arrancar`, partidos sin rotular como 2ª fase, y "Divisional B" apenas se juega la fecha 1.
 
-**Textos de la portada:** el badge "NUEVA PLATAFORMA · 2026" pasó a "LIGA UNIVERSITARIA · DESDE 2003". La sección "Nueva camiseta 2026" se oculta sola cuando `fixtures_live.json` pasa a 2027 (`CAMISETA_YEAR` en `app/page.tsx`; si hay camiseta nueva, cambiar imagen, textos y ese año).
+**Textos de la portada:** el badge "NUEVA PLATAFORMA · 2026" pasó a "LIGA UNIVERSITARIA" (Tomás pidió sacar el "desde 2003"). La sección "Nueva camiseta 2026" se oculta sola cuando `fixtures_live.json` pasa a 2027 (`CAMISETA_YEAR` en `app/page.tsx`; si hay camiseta nueva, cambiar imagen, textos y ese año).
 
 **Qué mirar en marzo/abril 2027 (no hace falta hacer nada, solo confirmar):**
 
@@ -111,6 +112,22 @@ La temporada de la liga es el año calendario (temporada = año − 1913: 2026 =
 | La liga ya publicó el fixture 2027 pero Actualidad sigue en 2026 | `config.json` todavía no lista la temporada 114 y CLT no está en ninguna serie con código conocido | En el log del step "Run incremental extractor" buscar `[S114]`. Se arregla solo cuando la liga actualiza `config.json`; si no, agregar el código nuevo a `KNOWN_CATEGORY_COMBOS` |
 | Una categoría 2027 dice "2ª Fase" desde la fecha 1 | La serie regular se detectó mal (por ejemplo, la liga cargó primero una serie de otra fase) | Revisar `series` de esa categoría en `fixtures_live.json`; el primer código es el que se tomó como fase regular |
 | El encabezado de una categoría no dice la división | CLT cambió de divisional y todavía no jugó ningún partido | Normal: aparece sola después de la fecha 1 |
+
+### 🎄 Saludos de fiestas (agregado 16/12/2026)
+
+Dos mails al año a todos los suscriptores, agradeciendo por acompañar y hablando de la "familia CLT":
+
+| Cuándo | Asunto | Animación |
+|---|---|---|
+| 24/12, 10:17 UY | "¡Feliz Navidad, familia CLT! 🎄" | Pelota con gorro de Papá Noel picando, nieve y estrellas doradas (`navidad-clt.gif`, sirve todos los años) |
+| 31/12, 10:17 UY | "¡Feliz 2027, familia CLT! 🎆" | "2027" con la pelota en lugar del 0 y fuegos artificiales (`anio-nuevo-2027.gif`, **lleva el año**) |
+
+- **Workflow:** `newsletter_holidays.yml` corre `send_newsletter.py --holiday auto`. El script mira la fecha de Uruguay: 24–25/12 manda Navidad, 31/12–1/1 Año Nuevo, cualquier otro día no hace nada (el día siguiente queda de margen por si GitHub lo dispara muy tarde).
+- **Probarlo antes:** Actions → "Newsletter — Saludo de fiestas" → Run workflow → elegir `navidad` o `anio_nuevo` y tildar "solo a mí". Le llega solo a Tomás (gasta 1 mail del cupo). La animación solo se ve si los GIF ya están en `main` (el mail la toma del sitio).
+- **Animaciones:** están en `frontend/public/email/` y el mail las carga desde `https://www.cltfutbol.com.uy/email/...`. Se hicieron con `scraper/holiday_gifs.py` (necesita `pip install pillow`, no está en requirements a propósito). En Outlook de escritorio se ve solo el primer cuadro, que ya trae el texto del saludo.
+- **⚠️ Para diciembre de 2027:** generar el de Año Nuevo 2028 con `python holiday_gifs.py 2028` y commitearlo. Si nadie lo hace, el mail del 31/12 sale igual pero **sin animación** (el log avisa con un WARN).
+- **Cupo:** con ~90 suscriptores entra en el día. Si no entrara, la cola de pendientes funciona igual que con el newsletter: `newsletter_drain.yml` tiene crons extra para la noche del 24 y la del 31.
+- El mail de bienvenida en receso dice que no van a llegar "mails de partidos" (los saludos sí llegan).
 
 ### 📬 Troubleshooting del newsletter (julio 2026)
 
@@ -583,6 +600,9 @@ Solo procesa la última temporada con datos. Ideal para el cron automático.
 cd scraper/
 # Ver qué saldría, sin mandar nada:
 RESEND_API_KEY=x SUBSCRIBERS_API_KEY=<key> .venv/bin/python send_newsletter.py --fixtures --dry-run
+
+# Ver el saludo de fiestas sin mandar nada (navidad / anio_nuevo / auto):
+RESEND_API_KEY=x SUBSCRIBERS_API_KEY=<key> .venv/bin/python send_newsletter.py --holiday navidad --dry-run
 
 # Mandar solo a Tomás:
 RESEND_API_KEY=<key> SUBSCRIBERS_API_KEY=<key> .venv/bin/python send_newsletter.py --fixtures --test

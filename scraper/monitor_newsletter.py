@@ -153,7 +153,7 @@ def build_html(subscribers: list[dict]) -> str:
         temporada_html = f"""
     <div style="background:white;border-left:4px solid #9B8B7A;padding:12px 18px;border-radius:8px;margin-bottom:20px;">
       <p style="margin:0;color:#3A1A1A;font-size:13px;">
-        ⏸️ <b>Temporada {year} terminada.</b> No salen newsletters porque no hay partidos.
+        ⏸️ <b>Temporada {year} terminada.</b> No salen newsletters de partidos porque no hay partidos (los saludos del 24 y del 31 de diciembre salen igual).
         Cuando la liga publique el fixture {year + 1} arrancan solos, no hay que hacer nada.
       </p>
     </div>"""

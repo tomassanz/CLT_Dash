@@ -36,7 +36,7 @@ def off_season_note() -> str:
         return ""
     return f"""
     <div style="background:#fef3c7;border-radius:10px;padding:14px 16px;margin-bottom:10px;border-left:4px solid #ca8a04;">
-      <div style="font-size:13px;color:#3A1A1A;">⏸️ La temporada {year} ya terminó, así que por ahora no vas a recibir mails. Cuando arranque la {year + 1} te llega el primero, el viernes antes de los primeros partidos.</div>
+      <div style="font-size:13px;color:#3A1A1A;">⏸️ La temporada {year} ya terminó, así que por ahora no vas a recibir mails de partidos. Cuando arranque la {year + 1} te llega el primero, el viernes antes de los primeros partidos.</div>
     </div>"""
 
 

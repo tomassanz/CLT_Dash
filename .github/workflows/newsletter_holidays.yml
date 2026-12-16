@@ -1,0 +1,98 @@
+name: Newsletter — Saludo de fiestas
+
+# Mail de Navidad (24/12) y de Año Nuevo (31/12) a todos los suscriptores:
+# agradece por acompañar la temporada y trae una animación con los colores del
+# club (frontend/public/email/, se genera con scraper/holiday_gifs.py).
+# Corre todos los años sin tocar nada. Con "auto" el script elige el saludo
+# según la fecha de Uruguay y fuera de esos días no manda nada.
+
+on:
+  schedule:
+    # 10:17 hora de Uruguay (13:17 UTC) del 24 y del 31 de diciembre
+    - cron: "17 13 24 12 *"
+    - cron: "17 13 31 12 *"
+  workflow_dispatch:
+    inputs:
+      occasion:
+        description: "Qué saludo mandar (auto = según la fecha de hoy)"
+        type: choice
+        options: [auto, navidad, anio_nuevo]
+        default: auto
+      solo_a_mi:
+        description: "Mandarlo solo a Tomás para verlo antes (no le llega a nadie más)"
+        type: boolean
+        default: false
+      dry_run:
+        description: "Dry run (no envía emails reales)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: newsletter-holidays
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: scraper/requirements.txt
+
+      - name: Install deps
+        working-directory: scraper
+        run: pip install -r requirements.txt
+
+      - name: Send holiday greeting
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SUBSCRIBERS_API_KEY: ${{ secrets.SUBSCRIBERS_API_KEY }}
+          OCCASION: ${{ github.event.inputs.occasion || 'auto' }}
+          SOLO_A_MI: ${{ github.event.inputs.solo_a_mi }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+        run: |
+          ARGS="--holiday=$OCCASION"
+          if [ "$DRY_RUN" = "true" ]; then ARGS="$ARGS --dry-run"; fi
+          if [ "$SOLO_A_MI" = "true" ]; then ARGS="$ARGS --test"; fi
+          python scraper/send_newsletter.py $ARGS
+
+      - name: Commit queue state if changed
+        if: always()
+        run: |
+          # El archivo puede no existir, que es el caso normal (no hubo pendientes).
+          # git add falla con un pathspec inexistente, así que toleramos ese error:
+          # si no hay nada que agregar, tampoco hay nada que commitear.
+          git add -A -- scraper/newsletter_queue.json 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "Sin pendientes — nada que commitear."
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(newsletter): pendientes de envío $(date -u +'%Y-%m-%d %H:%M')"
+          # El push puede fallar por algo ajeno al código: un error transitorio del
+          # lado de GitHub (la corrida 806 del 13/09/2026 murió con "remote: fatal
+          # error in commit_refs") o una carrera con otro workflow que también
+          # pushea a main. Se reintenta con espera creciente, trayendo antes lo que
+          # main haya cambiado.
+          for delay in 0 5 15 30 60; do
+            if [ "$delay" -gt 0 ]; then
+              echo "Push falló, reintentando en ${delay}s..."
+              sleep "$delay"
+            fi
+            git pull --rebase origin main || true
+            if git push; then
+              echo "Push OK."
+              exit 0
+            fi
+          done
+          echo "::error::No se pudo guardar el estado de la cola tras 5 intentos. Los mails se enviaron igual; revisar scraper/newsletter_queue.json antes del próximo envío."
+          exit 1

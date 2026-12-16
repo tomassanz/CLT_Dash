@@ -5,7 +5,8 @@ name: Newsletter — Enviar pendientes
 # send_newsletter.py deja los que faltan en scraper/newsletter_queue.json y este
 # workflow los manda cuando el cupo se renueva.
 #
-# Corre después de las 21:00 UY de los días de envío (martes y viernes). Cada
+# Corre después de las 21:00 UY de los días de envío (martes y viernes, y el
+# 24 y el 31 de diciembre por los saludos de fiestas). Cada
 # corrida no hace nada si no hay pendientes, así que reintentar es gratis.
 
 on:
@@ -22,6 +23,10 @@ on:
     # puede nacer después de la ventana de arriba; esto la levanta igual, y si ya
     # venció hace fallar el workflow a propósito para que llegue el aviso.
     - cron: "15 12 * * *"
+    # Saludos de fiestas (newsletter_holidays.yml): el 24 y el 31 de diciembre
+    # pueden caer cualquier día, así que se drena también la noche de esos dos.
+    - cron: "15 0-7 25 12 *"
+    - cron: "15 0-7 1 1 *"
   workflow_dispatch:
     inputs:
       dry_run:
